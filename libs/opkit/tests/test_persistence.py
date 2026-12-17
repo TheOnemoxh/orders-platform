@@ -154,3 +154,12 @@ async def test_migrations_are_idempotent_and_safe_to_run_concurrently(
     conn = await asyncpg.connect(to_asyncpg_dsn(url))
     assert await conn.fetchval("SELECT count(*) FROM t") == 1
     await conn.close()
+
+
+async def test_connect_waits_for_the_database_then_gives_up() -> None:
+    import pytest
+
+    from opkit.migrate import connect
+
+    with pytest.raises(OSError):
+        await connect("postgresql+asyncpg://u:p@127.0.0.1:1/db", attempts=2, delay=0.01)

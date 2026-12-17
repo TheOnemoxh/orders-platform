@@ -86,6 +86,18 @@ services:
       DATABASE_URL: postgresql+asyncpg://orders:orders@postgres:5432/notifications
     ports: ["8005:8000"]
 
+  dashboard:
+    build: ./dashboard
+    image: orders-platform/dashboard:dev
+    restart: unless-stopped
+    depends_on:
+      order: { condition: service_healthy }
+      inventory: { condition: service_healthy }
+      payment: { condition: service_healthy }
+      shipping: { condition: service_healthy }
+      notification: { condition: service_healthy }
+    ports: ["8080:8080"]
+
   jaeger:
     image: jaegertracing/jaeger:2.6.0
     ports: ["16686:16686"]
