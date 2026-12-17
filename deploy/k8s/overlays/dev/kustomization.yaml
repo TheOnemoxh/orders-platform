@@ -22,3 +22,14 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/imagePullPolicy
         value: IfNotPresent
+  # A laptop or a 2-vCPU CI runner: keep CPU requests small so everything schedules.
+  - target: {kind: Deployment, labelSelector: tier=service}
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: 25m
+  - target: {kind: StatefulSet}
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: 100m
