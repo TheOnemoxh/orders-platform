@@ -26,7 +26,9 @@ class Customer(FastHttpUser):
             "shipping_address": HOME,
         } | overrides
         key = str(uuid.uuid4())
-        self.client.post("/orders", json=body, headers={"Idempotency-Key": key}, name="POST /orders")
+        self.client.post(
+            "/orders", json=body, headers={"Idempotency-Key": key}, name="POST /orders"
+        )
         if random.random() < 0.1:  # a client that retries: must not create a second order
             self.client.post(
                 "/orders", json=body, headers={"Idempotency-Key": key}, name="POST /orders (retry)"

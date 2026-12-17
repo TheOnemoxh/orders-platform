@@ -88,5 +88,7 @@ jobs:
       - name: Cluster state
         if: failure()
         run: |
-          kubectl -n orders-platform get pods -o wide
-          kubectl -n orders-platform logs deployment/order --tail=100 || true
+          kubectl -n orders-platform get pods,pvc -o wide
+          kubectl -n orders-platform describe pod postgres-0 | tail -n 30 || true
+          kubectl -n orders-platform get events --sort-by=.lastTimestamp | tail -n 40
+          kubectl -n orders-platform logs deployment/order --tail=50 || true
