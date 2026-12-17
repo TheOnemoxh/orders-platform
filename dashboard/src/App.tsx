@@ -7,11 +7,12 @@ import { NewOrderForm } from "./NewOrderForm";
 import { TrackMap } from "./TrackMap";
 
 const host = window.location.hostname;
+// Undefined: the local compose ports. Empty string: hide the link (e.g. on the public demo).
 const TOOLS = [
   { label: "Traces", href: import.meta.env.VITE_JAEGER_URL ?? `http://${host}:16686` },
   { label: "Metrics", href: import.meta.env.VITE_GRAFANA_URL ?? `http://${host}:3000` },
   { label: "Queues", href: import.meta.env.VITE_RABBITMQ_URL ?? `http://${host}:15672` },
-];
+].filter((tool) => tool.href !== "");
 
 function headline(order: Order): string {
   switch (order.status) {

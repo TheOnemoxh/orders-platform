@@ -1,0 +1,54 @@
+name: Deploy demo
+
+# Ships the current commit to the Oracle Cloud VM described in deploy/oracle/README.md.
+# Needs the secret DEMO_SSH_KEY (private key for the VM's "ubuntu" user) and the
+# variable DEMO_HOST (the VM's public IP).
+on:
+  workflow_dispatch:
+
+concurrency: deploy-demo
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: demo
+    env:
+      HOST: ${{ vars.DEMO_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.DEMO_SSH_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -t ed25519 "$HOST" >> ~/.ssh/known_hosts
+          echo "DOMAIN=$(echo "$HOST" | tr . -).sslip.io" >> "$GITHUB_ENV"
+
+      - name: Wait for the VM to finish its first boot
+        run: ssh "ubuntu@$HOST" 'cloud-init status --wait >/dev/null; docker version --format "docker {{.Server.Version}}"'
+
+      - name: Copy the code
+        run: |
+          rsync -az --delete \
+            --exclude .git --exclude .venv --exclude node_modules --exclude dashboard/dist \
+            ./ "ubuntu@$HOST:/opt/orders-platform/"
+
+      - name: Build and start
+        run: |
+          ssh "ubuntu@$HOST" "cd /opt/orders-platform && DOMAIN=$DOMAIN docker compose \
+            -f docker-compose.yml -f deploy/oracle/docker-compose.prod.yml \
+            up -d --build --wait --remove-orphans"
+
+      - name: Smoke test over HTTPS
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS "https://$DOMAIN/api/orders/readyz" && exit 0
+            sleep 5
+          done
+          exit 1
+
+      - name: Summary
+        run: echo "Demo is live at https://$DOMAIN" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,17 @@
+# Automatic HTTPS (Let's Encrypt) for <ip>.sslip.io, which resolves to the VM's own IP.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy dashboard:8080 {
+		flush_interval -1  # stream Server-Sent Events immediately
+	}
+}
+
+grafana.{$DOMAIN} {
+	encode gzip
+	reverse_proxy grafana:3000
+}
+
+jaeger.{$DOMAIN} {
+	encode gzip
+	reverse_proxy jaeger:16686
+}

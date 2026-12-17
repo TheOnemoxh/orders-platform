@@ -3,6 +3,10 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
+# Links to the observability tools; empty hides the link (see src/App.tsx).
+ARG VITE_JAEGER_URL
+ARG VITE_GRAFANA_URL
+ARG VITE_RABBITMQ_URL
 RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine

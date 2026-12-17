@@ -1,0 +1,15 @@
+#cloud-config
+# Paste this into "Initialization script" when creating the OCI instance
+# (Ubuntu 24.04, VM.Standard.A1.Flex, Always Free). It prepares Docker and opens the
+# web ports; the code itself arrives through the GitHub Actions deploy workflow.
+package_update: true
+packages: [ca-certificates, curl, rsync, iptables-persistent]
+runcmd:
+  - curl -fsSL https://get.docker.com | sh
+  - usermod -aG docker ubuntu
+  - systemctl enable --now docker
+  # Oracle's Ubuntu images only allow SSH in iptables: open HTTP and HTTPS too.
+  - iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
+  - iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
+  - netfilter-persistent save
+  - mkdir -p /opt/orders-platform && chown ubuntu:ubuntu /opt/orders-platform

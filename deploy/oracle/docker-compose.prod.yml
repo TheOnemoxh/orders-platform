@@ -1,0 +1,55 @@
+# Public demo on a single VM:
+#   DOMAIN=1-2-3-4.sslip.io docker compose -f docker-compose.yml \
+#     -f deploy/oracle/docker-compose.prod.yml up -d --build
+# Only Caddy is published; everything else stays on the internal network.
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN, e.g. 1-2-3-4.sslip.io}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/oracle/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [dashboard, grafana, jaeger]
+
+  # Visitors can break things on purpose; put the demo back to normal every 15 minutes.
+  janitor:
+    image: curlimages/curl:8.14.1
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/janitor.sh"]
+    volumes:
+      - ./deploy/oracle/janitor.sh:/janitor.sh:ro
+    depends_on: [payment, shipping, inventory]
+
+  dashboard:
+    build:
+      context: ./dashboard
+      args:
+        VITE_JAEGER_URL: https://jaeger.${DOMAIN}
+        VITE_GRAFANA_URL: https://grafana.${DOMAIN}
+        VITE_RABBITMQ_URL: ""
+    ports: !reset []
+
+  grafana:
+    environment:
+      GF_SERVER_ROOT_URL: https://grafana.${DOMAIN}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"  # read-only public dashboard: no admin login at all
+    ports: !reset []
+
+  postgres: { ports: !reset [] }
+  rabbitmq: { ports: !reset [] }
+  order: { ports: !reset [] }
+  inventory: { ports: !reset [] }
+  payment: { ports: !reset [] }
+  shipping: { ports: !reset [] }
+  notification: { ports: !reset [] }
+  jaeger: { ports: !reset [] }
+  prometheus: { ports: !reset [] }
+
+volumes:
+  caddy-data:
