@@ -1,0 +1,111 @@
+name: orders-platform
+
+x-service: &service
+  build:
+    context: .
+    dockerfile: docker/service.Dockerfile
+  restart: unless-stopped
+  depends_on:
+    postgres: { condition: service_healthy }
+    rabbitmq: { condition: service_healthy }
+  environment: &service-env
+    RABBITMQ_URL: amqp://orders:orders@rabbitmq:5672/
+    OTLP_ENDPOINT: http://jaeger:4318
+    LOG_LEVEL: INFO
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: orders
+      POSTGRES_PASSWORD: orders
+      POSTGRES_DB: postgres
+    volumes:
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orders"]
+      interval: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: orders
+      RABBITMQ_DEFAULT_PASS: orders
+    ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      retries: 30
+
+  order:
+    <<: *service
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { SERVICE: order } }
+    image: orders-platform/order-service:dev
+    environment:
+      <<: *service-env
+      DATABASE_URL: postgresql+asyncpg://orders:orders@postgres:5432/orders
+      STEP_TIMEOUT_SECONDS: "10"
+    ports: ["8001:8000"]
+
+  inventory:
+    <<: *service
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { SERVICE: inventory } }
+    image: orders-platform/inventory-service:dev
+    environment:
+      <<: *service-env
+      DATABASE_URL: postgresql+asyncpg://orders:orders@postgres:5432/inventory
+    ports: ["8002:8000"]
+
+  payment:
+    <<: *service
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { SERVICE: payment } }
+    image: orders-platform/payment-service:dev
+    environment:
+      <<: *service-env
+      DATABASE_URL: postgresql+asyncpg://orders:orders@postgres:5432/payments
+    ports: ["8003:8000"]
+
+  shipping:
+    <<: *service
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { SERVICE: shipping } }
+    image: orders-platform/shipping-service:dev
+    environment:
+      <<: *service-env
+      DATABASE_URL: postgresql+asyncpg://orders:orders@postgres:5432/shipping
+    ports: ["8004:8000"]
+
+  notification:
+    <<: *service
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { SERVICE: notification } }
+    image: orders-platform/notification-service:dev
+    environment:
+      <<: *service-env
+      DATABASE_URL: postgresql+asyncpg://orders:orders@postgres:5432/notifications
+    ports: ["8005:8000"]
+
+  jaeger:
+    image: jaegertracing/jaeger:2.6.0
+    ports: ["16686:16686"]
+
+  prometheus:
+    image: prom/prometheus:v3.4.1
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:12.0.2
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+
+volumes:
+  pgdata:
