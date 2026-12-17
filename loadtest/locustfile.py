@@ -1,0 +1,49 @@
+"""Load test: customers placing orders, with a realistic share of unhappy paths.
+
+    make up && make load            # 50 users for 60 s, headless
+    uv run locust -f loadtest/locustfile.py --host http://localhost:8001   # web UI
+
+``POST /orders`` returns as soon as the saga starts, so the interesting numbers are the
+request latency here *and* the saga duration histogram in Grafana.
+"""
+
+import random
+import uuid
+
+from locust import FastHttpUser, between, task
+
+PRODUCTS = ["KB-MECH-01", "MS-ERGO-02", "CAM-HD-01", "HD-NC-700", "MN-27-4K"]
+HOME = {"line1": "Cra 7 # 72-41", "city": "Bogota", "country": "CO"}
+
+
+class Customer(FastHttpUser):
+    wait_time = between(0.2, 1.0)
+
+    def order(self, **overrides: object) -> None:
+        body = {
+            "customer_id": f"load-{random.randint(1, 500)}",
+            "items": [{"sku": random.choice(PRODUCTS), "quantity": random.randint(1, 2)}],
+            "shipping_address": HOME,
+        } | overrides
+        key = str(uuid.uuid4())
+        self.client.post("/orders", json=body, headers={"Idempotency-Key": key}, name="POST /orders")
+        if random.random() < 0.1:  # a client that retries: must not create a second order
+            self.client.post(
+                "/orders", json=body, headers={"Idempotency-Key": key}, name="POST /orders (retry)"
+            )
+
+    @task(8)
+    def happy(self) -> None:
+        self.order()
+
+    @task(1)
+    def declined(self) -> None:
+        self.order(customer_id="load+decline")
+
+    @task(1)
+    def no_carrier(self) -> None:
+        self.order(shipping_address={**HOME, "country": "AQ"})
+
+    @task(3)
+    def browse(self) -> None:
+        self.client.get("/orders?limit=20", name="GET /orders")

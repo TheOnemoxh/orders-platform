@@ -10,5 +10,6 @@ scrape_configs:
         regex: "([a-z]+):.*"
         target_label: service
   - job_name: rabbitmq
+    metrics_path: /metrics/per-object  # per-queue depth, needed for the DLQ panel
     static_configs:
       - targets: [rabbitmq:15692]

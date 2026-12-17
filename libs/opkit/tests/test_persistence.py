@@ -18,9 +18,11 @@ class FakePublisher:
     def __init__(self, fail_on: int | None = None) -> None:
         self.published: list[tuple[str, Envelope]] = []
         self.fail_on = fail_on
+        self.calls = 0
 
     async def publish(self, routing_key: str, body: bytes, *, message_id: str) -> None:
-        if self.fail_on is not None and len(self.published) == self.fail_on:
+        call, self.calls = self.calls, self.calls + 1
+        if self.fail_on is not None and call == self.fail_on:
             raise ConnectionError("broker down")
         self.published.append((routing_key, Envelope.from_bytes(body)))
 
@@ -48,27 +50,24 @@ async def test_outbox_rows_are_only_visible_if_the_transaction_commits(
     assert await relay.run_once() == 0  # nothing is published twice
 
 
-async def test_relay_keeps_order_and_resumes_after_broker_failure(make_db, sessions_for) -> None:
+async def test_failed_publish_is_retried_without_blocking_the_rest(make_db, sessions_for) -> None:
     sessions = sessions_for(await make_db())
     envelopes = [event("order.confirmed", uuid4(), "test", {"n": i}) for i in range(5)]
     for e in envelopes:
         async with sessions() as s, s.begin():
             await add_to_outbox(s, e)
 
-    publisher = FakePublisher(fail_on=2)
+    publisher = FakePublisher(fail_on=2)  # the third publish of the batch fails
     relay = OutboxRelay(sessions, publisher, "test")
-    assert await relay.run_once() == 2
+    assert await relay.run_once() == 4
     async with sessions() as s:
-        failed = await s.scalar(
-            select(outbox.c.last_error).where(
-                outbox.c.attempts == 1, outbox.c.published_at.is_(None)
-            )
-        )
+        failed = await s.scalar(select(outbox.c.last_error).where(outbox.c.published_at.is_(None)))
     assert failed is not None and "broker down" in failed
 
     publisher.fail_on = None
-    assert await relay.run_once() == 3
-    assert [e.payload["n"] for _, e in publisher.published] == [0, 1, 2, 3, 4]
+    assert await relay.run_once() == 1
+    assert sorted(e.payload["n"] for _, e in publisher.published) == [0, 1, 2, 3, 4]
+    assert await relay.pending() == 0
 
 
 async def test_two_relays_never_publish_the_same_row(make_db, sessions_for) -> None:

@@ -7,7 +7,9 @@ reversed, consumers see an event for a change that was rolled back.
 Here a service never publishes directly. It calls :func:`add_to_outbox` inside the same
 transaction as its business change. :class:`OutboxRelay` later reads unpublished rows
 (``FOR UPDATE SKIP LOCKED`` so several replicas can relay in parallel without stepping on
-each other), publishes them with publisher confirms and marks them as sent. A crash after
+each other), publishes them with publisher confirms and marks them as sent.
+Ordering is best effort (a failed message is retried after later ones); consumers never
+rely on it, because the saga ignores out-of-order replies. A crash after
 publishing but before marking means the row is published again: that is fine, because
 every consumer is idempotent (see :mod:`opkit.inbox`).
 """
@@ -101,26 +103,39 @@ class OutboxRelay:
                     .with_for_update(skip_locked=True)
                 )
             ).all()
-            for row in rows:
-                body = Envelope.model_validate(row.message).to_bytes()
-                try:
-                    await self._publisher.publish(row.routing_key, body, message_id=str(row.id))
-                except Exception as exc:
-                    # Stop at the first failure to keep per-replica publish order.
-                    OUTBOX_PUBLISH_ERRORS.labels(self._service).inc()
-                    await session.execute(
-                        update(outbox)
-                        .where(outbox.c.id == row.id)
-                        .values(attempts=outbox.c.attempts + 1, last_error=repr(exc)[:500])
+            if not rows:
+                return 0
+            # Publish the whole batch at once: publisher confirms are pipelined, so the
+            # batch costs about one broker round-trip instead of one per message.
+            results = await asyncio.gather(
+                *(
+                    self._publisher.publish(
+                        row.routing_key,
+                        Envelope.model_validate(row.message).to_bytes(),
+                        message_id=str(row.id),
                     )
-                    log.warning("outbox_publish_failed", outbox_id=str(row.id), error=repr(exc))
-                    break
+                    for row in rows
+                ),
+                return_exceptions=True,
+            )
+            sent = [row.id for row, r in zip(rows, results, strict=True) if r is None]
+            failed = [(row.id, r) for row, r in zip(rows, results, strict=True) if r is not None]
+            now = datetime.now(UTC)
+            if sent:
                 await session.execute(
                     update(outbox)
-                    .where(outbox.c.id == row.id)
-                    .values(published_at=datetime.now(UTC), attempts=outbox.c.attempts + 1)
+                    .where(outbox.c.id.in_(sent))
+                    .values(published_at=now, attempts=outbox.c.attempts + 1)
                 )
-                published += 1
+            for row_id, exc in failed:
+                OUTBOX_PUBLISH_ERRORS.labels(self._service).inc()
+                await session.execute(
+                    update(outbox)
+                    .where(outbox.c.id == row_id)
+                    .values(attempts=outbox.c.attempts + 1, last_error=repr(exc)[:500])
+                )
+                log.warning("outbox_publish_failed", outbox_id=str(row_id), error=repr(exc))
+            published = len(sent)
         if published:
             MESSAGES_PUBLISHED.labels(self._service).inc(published)
         return published

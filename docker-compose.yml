@@ -16,6 +16,8 @@ x-service: &service
 services:
   postgres:
     image: postgres:16-alpine
+    # 5 services x (pool 10 + overflow 10) per replica: room for scaling order-service to 3.
+    command: ["postgres", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: orders
       POSTGRES_PASSWORD: orders
@@ -114,6 +116,7 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/orders-platform.json
     volumes:
       - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro

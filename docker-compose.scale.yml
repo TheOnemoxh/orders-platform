@@ -1,0 +1,7 @@
+# Run several order-service replicas: docker compose -f docker-compose.yml \
+#   -f docker-compose.scale.yml up -d --scale order=3
+# The host port is dropped (replicas cannot share it); reach them through the dashboard's
+# nginx at http://localhost:8080/api/orders/, which balances across all replicas.
+services:
+  order:
+    ports: !reset []
