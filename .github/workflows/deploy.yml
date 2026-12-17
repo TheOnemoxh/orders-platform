@@ -1,8 +1,8 @@
 name: Deploy demo
 
 # Ships the current commit to the Oracle Cloud VM described in deploy/oracle/README.md.
-# Needs the secret DEMO_SSH_KEY (private key for the VM's "ubuntu" user) and the
-# variable DEMO_HOST (the VM's public IP).
+# Needs the repository secret DEMO_SSH_KEY (private key for the VM's "ubuntu" user).
+# The VM's public IP is not secret, so it lives here.
 on:
   workflow_dispatch:
 
@@ -11,9 +11,8 @@ concurrency: deploy-demo
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment: demo
     env:
-      HOST: ${{ vars.DEMO_HOST }}
+      HOST: 157.137.213.33
     steps:
       - uses: actions/checkout@v4
 

@@ -15,3 +15,10 @@ jaeger.{$DOMAIN} {
 	encode gzip
 	reverse_proxy jaeger:16686
 }
+
+# Log Sentinel, a separate project deployed on the same VM. Its web entrypoint is
+# published on host port 8090, which the VCN security list keeps closed to the internet.
+sentinel.{$DOMAIN} {
+	encode gzip
+	reverse_proxy host.docker.internal:8090
+}

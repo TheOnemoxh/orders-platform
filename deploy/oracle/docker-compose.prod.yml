@@ -9,6 +9,7 @@ services:
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN, e.g. 1-2-3-4.sslip.io}
     ports: ["80:80", "443:443"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
       - ./deploy/oracle/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

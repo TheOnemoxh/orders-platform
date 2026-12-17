@@ -21,8 +21,8 @@ minutes, because visitors are invited to break things.
    12 GB, a public IP, the deploy SSH public key, and [`cloud-init.yaml`](cloud-init.yaml)
    as the initialization script (installs Docker, opens ports 80/443 in iptables).
 2. In the VCN's security list, allow ingress TCP 80 and 443 from `0.0.0.0/0`.
-3. In GitHub, create the `demo` environment with the secret `DEMO_SSH_KEY` (private key) and
-   the variable `DEMO_HOST` (public IP).
+3. In GitHub, add the repository secret `DEMO_SSH_KEY` (private key) and put the VM's public
+   IP in `HOST` at the top of [`deploy.yml`](../../.github/workflows/deploy.yml).
 
 ## Deploy
 
