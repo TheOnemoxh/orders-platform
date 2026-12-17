@@ -1,0 +1,156 @@
+"""Outbox, inbox and migrations against a real Postgres."""
+
+import asyncio
+from pathlib import Path
+from uuid import uuid4
+
+import asyncpg
+from sqlalchemy import func, select
+
+from opkit.envelope import Envelope, event
+from opkit.inbox import claim
+from opkit.migrate import OPKIT_MIGRATIONS, apply_migrations, to_asyncpg_dsn
+from opkit.outbox import OutboxRelay, add_to_outbox
+from opkit.tables import outbox
+
+
+class FakePublisher:
+    def __init__(self, fail_on: int | None = None) -> None:
+        self.published: list[tuple[str, Envelope]] = []
+        self.fail_on = fail_on
+
+    async def publish(self, routing_key: str, body: bytes, *, message_id: str) -> None:
+        if self.fail_on is not None and len(self.published) == self.fail_on:
+            raise ConnectionError("broker down")
+        self.published.append((routing_key, Envelope.from_bytes(body)))
+
+
+async def test_outbox_rows_are_only_visible_if_the_transaction_commits(
+    make_db, sessions_for
+) -> None:
+    sessions = sessions_for(await make_db())
+    committed = event("order.confirmed", uuid4(), "test", {"n": 1})
+    rolled_back = event("order.confirmed", uuid4(), "test", {"n": 2})
+
+    async with sessions() as s, s.begin():
+        await add_to_outbox(s, committed)
+    async with sessions() as s:
+        await s.begin()
+        await add_to_outbox(s, rolled_back)
+        await s.rollback()
+
+    publisher = FakePublisher()
+    relay = OutboxRelay(sessions, publisher, "test")
+    assert await relay.run_once() == 1
+    assert [e.message_id for _, e in publisher.published] == [committed.message_id]
+    assert publisher.published[0][0] == "evt.order.confirmed"
+    assert await relay.pending() == 0
+    assert await relay.run_once() == 0  # nothing is published twice
+
+
+async def test_relay_keeps_order_and_resumes_after_broker_failure(make_db, sessions_for) -> None:
+    sessions = sessions_for(await make_db())
+    envelopes = [event("order.confirmed", uuid4(), "test", {"n": i}) for i in range(5)]
+    for e in envelopes:
+        async with sessions() as s, s.begin():
+            await add_to_outbox(s, e)
+
+    publisher = FakePublisher(fail_on=2)
+    relay = OutboxRelay(sessions, publisher, "test")
+    assert await relay.run_once() == 2
+    async with sessions() as s:
+        failed = await s.scalar(
+            select(outbox.c.last_error).where(
+                outbox.c.attempts == 1, outbox.c.published_at.is_(None)
+            )
+        )
+    assert failed is not None and "broker down" in failed
+
+    publisher.fail_on = None
+    assert await relay.run_once() == 3
+    assert [e.payload["n"] for _, e in publisher.published] == [0, 1, 2, 3, 4]
+
+
+async def test_two_relays_never_publish_the_same_row(make_db, sessions_for) -> None:
+    sessions = sessions_for(await make_db())
+    for i in range(200):
+        async with sessions() as s, s.begin():
+            await add_to_outbox(s, event("order.confirmed", uuid4(), "test", {"n": i}))
+    a, b = FakePublisher(), FakePublisher()
+    relays = [OutboxRelay(sessions, p, "test", batch_size=10) for p in (a, b)]
+
+    async def drain(relay: OutboxRelay) -> None:
+        while await relay.run_once():
+            await asyncio.sleep(0)
+
+    await asyncio.gather(*(drain(r) for r in relays))
+    ids = [e.message_id for _, e in a.published + b.published]
+    assert len(ids) == 200 and len(set(ids)) == 200
+
+
+async def test_add_to_outbox_captures_trace_context(make_db, sessions_for) -> None:
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+
+    sessions = sessions_for(await make_db())
+    tracer = TracerProvider().get_tracer("test")
+    with tracer.start_as_current_span("request"):
+        async with sessions() as s, s.begin():
+            staged = await add_to_outbox(s, event("order.confirmed", uuid4(), "test", {}))
+    assert staged.trace["traceparent"].startswith("00-")
+    assert trace.get_current_span() is not None
+
+
+async def test_inbox_claims_each_message_once_per_consumer(make_db, sessions_for) -> None:
+    sessions = sessions_for(await make_db())
+    message_id = uuid4()
+    async with sessions() as s, s.begin():
+        assert await claim(s, message_id, "payment-service", "payment.charge")
+        assert not await claim(s, message_id, "payment-service", "payment.charge")
+        assert await claim(s, message_id, "audit-service", "payment.charge")
+
+
+async def test_inbox_claim_is_undone_when_the_handler_fails(make_db, sessions_for) -> None:
+    sessions = sessions_for(await make_db())
+    message_id = uuid4()
+    async with sessions() as s:
+        await s.begin()
+        assert await claim(s, message_id, "c", "t")
+        await s.rollback()  # handler raised: effect and claim disappear together
+    async with sessions() as s, s.begin():
+        assert await claim(s, message_id, "c", "t")
+
+
+async def test_purge_removes_only_old_published_rows(make_db, sessions_for) -> None:
+    from datetime import timedelta
+
+    sessions = sessions_for(await make_db())
+    async with sessions() as s, s.begin():
+        await add_to_outbox(s, event("order.confirmed", uuid4(), "test", {}))
+    relay = OutboxRelay(sessions, FakePublisher(), "test", retention=timedelta(0))
+    await relay.run_once()
+    async with sessions() as s, s.begin():
+        await add_to_outbox(s, event("order.confirmed", uuid4(), "test", {}))
+    assert await relay.purge_published() == 1
+    async with sessions() as s:
+        assert await s.scalar(select(func.count()).select_from(outbox)) == 1
+
+
+async def test_migrations_are_idempotent_and_safe_to_run_concurrently(
+    postgres_url, tmp_path: Path
+) -> None:
+    name = f"test_{uuid4().hex[:12]}"
+    admin = await asyncpg.connect(to_asyncpg_dsn(postgres_url))
+    await admin.execute(f'CREATE DATABASE "{name}"')
+    await admin.close()
+    url = f"{postgres_url.rsplit('/', 1)[0]}/{name}"
+    (tmp_path / "0001_t.sql").write_text("CREATE TABLE t (id int); INSERT INTO t VALUES (1);")
+    sources = [("opkit", OPKIT_MIGRATIONS), ("svc", tmp_path)]
+
+    results = await asyncio.gather(*(apply_migrations(url, sources) for _ in range(4)))
+    assert sorted(len(r) for r in results) == [0, 0, 0, 2]  # exactly one replica applied them
+    assert await apply_migrations(url, sources) == []
+
+    conn = await asyncpg.connect(to_asyncpg_dsn(url))
+    assert await conn.fetchval("SELECT count(*) FROM t") == 1
+    await conn.close()
