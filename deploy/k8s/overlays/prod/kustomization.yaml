@@ -1,0 +1,35 @@
+# Production-shaped overlay: images from GHCR, two replicas of every service, an ingress
+# with TLS. Postgres and RabbitMQ would normally be managed services; point the secret
+# at them and delete the two StatefulSets with a patch.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ingress.yaml
+images:
+  - {name: orders-platform/order-service, newName: ghcr.io/theonemoxh/orders-platform/order-service, newTag: main}
+  - {name: orders-platform/inventory-service, newName: ghcr.io/theonemoxh/orders-platform/inventory-service, newTag: main}
+  - {name: orders-platform/payment-service, newName: ghcr.io/theonemoxh/orders-platform/payment-service, newTag: main}
+  - {name: orders-platform/shipping-service, newName: ghcr.io/theonemoxh/orders-platform/shipping-service, newTag: main}
+  - {name: orders-platform/notification-service, newName: ghcr.io/theonemoxh/orders-platform/notification-service, newTag: main}
+  - {name: orders-platform/dashboard, newName: ghcr.io/theonemoxh/orders-platform/dashboard, newTag: main}
+replicas:
+  - {name: inventory, count: 2}
+  - {name: payment, count: 2}
+  - {name: shipping, count: 2}
+  - {name: notification, count: 2}
+  - {name: dashboard, count: 2}
+patches:
+  - target: {kind: HorizontalPodAutoscaler, name: order}
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 2
+      - op: replace
+        path: /spec/maxReplicas
+        value: 6
+  - target: {kind: Deployment, labelSelector: tier=service}
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value: {requests: {cpu: 250m, memory: 192Mi}, limits: {memory: 512Mi}}

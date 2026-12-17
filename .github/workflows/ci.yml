@@ -69,3 +69,24 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  kubernetes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate manifests (kubeconform, strict)
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz | tar xz
+          for overlay in dev prod; do
+            kubectl kustomize deploy/k8s/overlays/$overlay | ./kubeconform -strict -summary -ignore-missing-schemas
+          done
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: orders
+      - name: Deploy to kind and run one order through the saga
+        run: deploy/k8s/smoke-test.sh
+      - name: Cluster state
+        if: failure()
+        run: |
+          kubectl -n orders-platform get pods -o wide
+          kubectl -n orders-platform logs deployment/order --tail=100 || true

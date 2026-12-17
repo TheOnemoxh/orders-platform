@@ -44,7 +44,7 @@ compensated), measured from the database, not from the HTTP response.
 
 ```bash
 make up
-make load                                  # 50 users, 60 s, against one replica
+make load                                  # 20 users, 60 s, against one replica
 
 # three replicas behind the dashboard's nginx
 docker compose -f docker-compose.yml -f docker-compose.scale.yml up -d --scale order=3

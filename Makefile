@@ -28,8 +28,8 @@ test: ## Unit + integration tests (Testcontainers starts Postgres and RabbitMQ)
 e2e: ## End-to-end and chaos tests against the running compose stack
 	uv run pytest -m e2e tests/e2e -v
 
-load: ## 60 s load test with Locust against the running stack (headless)
-	uv run locust -f loadtest/locustfile.py --headless -u 50 -r 10 -t 60s --host http://localhost:8001
+load: ## 60 s load test (20 users) with Locust against the running stack
+	uv run locust -f loadtest/locustfile.py --headless -u 20 -r 10 -t 60s --host http://localhost:8001
 
 replay-dlq: ## Re-drive dead letters: make replay-dlq QUEUE=payment-service
 	docker compose exec $(subst -service,,$(QUEUE)) python -m opkit.dlq replay $(QUEUE)

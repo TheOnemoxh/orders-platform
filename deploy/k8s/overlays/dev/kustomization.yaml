@@ -1,0 +1,24 @@
+# Local cluster (kind): images built locally and loaded with `kind load docker-image`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - jaeger.yaml
+images:
+  - {name: orders-platform/order-service, newTag: dev}
+  - {name: orders-platform/inventory-service, newTag: dev}
+  - {name: orders-platform/payment-service, newTag: dev}
+  - {name: orders-platform/shipping-service, newTag: dev}
+  - {name: orders-platform/notification-service, newTag: dev}
+  - {name: orders-platform/dashboard, newTag: dev}
+configMapGenerator:
+  - name: platform-config
+    behavior: merge
+    literals:
+      - OTLP_ENDPOINT=http://jaeger:4318
+patches:
+  - target: {kind: Deployment}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
