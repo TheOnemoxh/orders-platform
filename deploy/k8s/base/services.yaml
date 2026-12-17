@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: order
-  labels: {app.kubernetes.io/name: order, app.kubernetes.io/part-of: orders-platform}
+  labels: {app.kubernetes.io/name: order, app.kubernetes.io/part-of: orders-platform, tier: service}
 spec:
   replicas: 1
   selector:
@@ -73,7 +73,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: inventory
-  labels: {app.kubernetes.io/name: inventory, app.kubernetes.io/part-of: orders-platform}
+  labels: {app.kubernetes.io/name: inventory, app.kubernetes.io/part-of: orders-platform, tier: service}
 spec:
   replicas: 1
   selector:
@@ -142,7 +142,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: payment
-  labels: {app.kubernetes.io/name: payment, app.kubernetes.io/part-of: orders-platform}
+  labels: {app.kubernetes.io/name: payment, app.kubernetes.io/part-of: orders-platform, tier: service}
 spec:
   replicas: 1
   selector:
@@ -211,7 +211,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: shipping
-  labels: {app.kubernetes.io/name: shipping, app.kubernetes.io/part-of: orders-platform}
+  labels: {app.kubernetes.io/name: shipping, app.kubernetes.io/part-of: orders-platform, tier: service}
 spec:
   replicas: 1
   selector:
@@ -280,7 +280,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: notification
-  labels: {app.kubernetes.io/name: notification, app.kubernetes.io/part-of: orders-platform}
+  labels: {app.kubernetes.io/name: notification, app.kubernetes.io/part-of: orders-platform, tier: service}
 spec:
   replicas: 1
   selector:
