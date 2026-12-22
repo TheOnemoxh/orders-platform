@@ -22,3 +22,20 @@ sentinel.{$DOMAIN} {
 	encode gzip
 	reverse_proxy host.docker.internal:8090
 }
+
+# go-api-gateway, another project on the same VM: nginx in front of its two gateway
+# instances on 8095, its Grafana on 8096 and Jaeger on 8097 (all closed to the internet).
+gateway.{$DOMAIN} {
+	encode gzip
+	reverse_proxy host.docker.internal:8095
+}
+
+gateway-grafana.{$DOMAIN} {
+	encode gzip
+	reverse_proxy host.docker.internal:8096
+}
+
+gateway-jaeger.{$DOMAIN} {
+	encode gzip
+	reverse_proxy host.docker.internal:8097
+}

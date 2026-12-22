@@ -40,6 +40,10 @@ jobs:
           ssh "ubuntu@$HOST" "cd /opt/orders-platform && DOMAIN=$DOMAIN docker compose \
             -f docker-compose.yml -f deploy/oracle/docker-compose.prod.yml \
             up -d --build --wait --remove-orphans"
+          # The Caddyfile is bind-mounted as a file and rsync replaces it, so a
+          # restart is what makes Caddy read a changed site list.
+          ssh "ubuntu@$HOST" "cd /opt/orders-platform && DOMAIN=$DOMAIN docker compose \
+            -f docker-compose.yml -f deploy/oracle/docker-compose.prod.yml restart caddy"
 
       - name: Smoke test over HTTPS
         run: |
