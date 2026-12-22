@@ -39,3 +39,12 @@ gateway-jaeger.{$DOMAIN} {
 	encode gzip
 	reverse_proxy host.docker.internal:8097
 }
+
+# Laboral CO (rag-agent), another project on the same VM: its nginx on 8098 serves the
+# app and proxies the API, whose answers stream as server-sent events.
+laboral.{$DOMAIN} {
+	encode gzip
+	reverse_proxy host.docker.internal:8098 {
+		flush_interval -1
+	}
+}
