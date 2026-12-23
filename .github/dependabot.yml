@@ -1,4 +1,7 @@
-# Weekly pull requests for outdated or vulnerable dependencies, one ecosystem at a time.
+# Weekly pull requests for outdated or vulnerable dependencies, grouped per ecosystem.
+# Major versions of the data stores and runtimes are ignored: Postgres needs a dump and
+# restore, RabbitMQ 4 drops classic mirrored queues, and Python/Node majors are planned
+# upgrades, not weekly bumps. Security advisories still open PRs for them.
 version: 2
 updates:
   - package-ecosystem: uv
@@ -14,9 +17,23 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: {interval: weekly}
+    groups:
+      actions: {patterns: ["*"]}
   - package-ecosystem: docker
     directories: [/docker, /dashboard]
     schedule: {interval: weekly}
+    ignore:
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: node
+        update-types: [version-update:semver-major]
   - package-ecosystem: docker-compose
     directory: /
     schedule: {interval: weekly}
+    groups:
+      images: {patterns: ["*"]}
+    ignore:
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
+      - dependency-name: rabbitmq
+        update-types: [version-update:semver-major]
