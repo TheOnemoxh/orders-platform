@@ -89,6 +89,13 @@ jobs:
             echo "/$path -> $code"
             [ "$code" = 404 ] || exit 1
           done
+          # This Caddy also fronts the other projects on the VM. Report them (without
+          # failing: each project deploys on its own) so a broken route shows up here.
+          for site in sentinel gateway gateway-grafana gateway-jaeger laboral grafana jaeger; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://$site.$DOMAIN/")
+            echo "https://$site.$DOMAIN/ -> $code"
+            case "$code" in 2??|3??) ;; *) echo "::warning::$site.$DOMAIN answered $code" ;; esac
+          done
 
       - name: Summary
         run: echo "Demo is live at https://$DOMAIN" >> "$GITHUB_STEP_SUMMARY"
