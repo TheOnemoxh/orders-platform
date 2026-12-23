@@ -103,7 +103,7 @@ services:
     ports: ["8080:8080"]
 
   jaeger:
-    image: jaegertracing/jaeger:2.6.0
+    image: jaegertracing/jaeger:2.23.0
     ports: ["16686:16686"]
 
   prometheus:
