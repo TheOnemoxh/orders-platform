@@ -9,7 +9,7 @@ ARG VITE_GRAFANA_URL
 ARG VITE_RABBITMQ_URL
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.27-alpine
+FROM nginxinc/nginx-unprivileged:1.31-alpine
 # The image renders templates into conf.d at start-up (see nginx/default.conf.template).
 ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 \
     UPSTREAM_SUFFIX=""
