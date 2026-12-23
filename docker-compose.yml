@@ -107,7 +107,7 @@ services:
     ports: ["16686:16686"]
 
   prometheus:
-    image: prom/prometheus:v3.4.1
+    image: prom/prometheus:v3.17.0
     volumes:
       - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./docker/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
