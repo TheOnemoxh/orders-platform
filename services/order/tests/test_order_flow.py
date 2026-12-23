@@ -4,7 +4,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -29,7 +29,8 @@ BODY = {
 @pytest.fixture
 async def ctx(make_db):  # type: ignore[no-untyped-def]
     url = await make_db(MIGRATIONS)
-    app = build_app(Settings(database_url=url, step_timeout_seconds=5), start_runtime=False)
+    settings = Settings(database_url=url, step_timeout_seconds=5, retry_delays=(0.5, 1, 2))
+    app = build_app(settings, start_runtime=False)
     runtime: ServiceRuntime = app.state.runtime
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -47,7 +48,9 @@ async def staged(runtime: ServiceRuntime) -> list[dict[str, Any]]:
 async def reply(
     runtime: ServiceRuntime, cause: dict[str, Any], type_: str, **payload: Any
 ) -> Envelope:
-    envelope = Envelope.model_validate(cause).reply(Kind.EVENT, type_, "test", payload)
+    cause_envelope = Envelope.model_validate(cause)
+    payload = {"order_id": str(cause_envelope.correlation_id), **payload}
+    envelope = cause_envelope.reply(Kind.EVENT, type_, "test", payload)
     await runtime.handle(envelope)
     return envelope
 
@@ -77,8 +80,13 @@ async def test_same_idempotency_key_returns_the_same_order(ctx) -> None:  # type
     assert again.json()["id"] == first.json()["id"]
     assert len(await staged(runtime)) == 1  # the saga was started once
 
-    changed = await client.post("/orders", json={**BODY, "customer_id": "x"}, headers=headers)
+    changed_body = {**BODY, "items": [{"sku": "KB-MECH-01", "quantity": 9}]}
+    changed = await client.post("/orders", json=changed_body, headers=headers)
     assert changed.status_code == 422
+
+    # Keys are scoped to the customer: someone else may use the same key.
+    other = await client.post("/orders", json={**BODY, "customer_id": "x"}, headers=headers)
+    assert other.status_code == 202 and other.json()["id"] != first.json()["id"]
 
 
 async def test_concurrent_retries_create_exactly_one_order(ctx) -> None:  # type: ignore[no-untyped-def]
@@ -123,8 +131,8 @@ async def test_full_happy_path_through_the_inbox(ctx) -> None:  # type: ignore[n
 
     reserve = (await staged(runtime))[-1]
     priced = [
-        {"sku": "CAM-HD-01", "quantity": 1, "unit_price_cents": 5900},
-        {"sku": "KB-MECH-01", "quantity": 2, "unit_price_cents": 8900},
+        {"sku": "CAM-HD-01", "name": "Webcam", "quantity": 1, "unit_price_cents": 5900},
+        {"sku": "KB-MECH-01", "name": "Keyboard", "quantity": 2, "unit_price_cents": 8900},
     ]
     await reply(runtime, reserve, "inventory.reserved", total_cents=23700, items=priced)
     charge = (await staged(runtime))[-1]
@@ -135,7 +143,14 @@ async def test_full_happy_path_through_the_inbox(ctx) -> None:  # type: ignore[n
     assert schedule["type"] == "shipping.schedule"
     assert schedule["payload"]["address"]["country"] == "CO"
 
-    await reply(runtime, schedule, "shipping.scheduled", shipment_id="shp_1", tracking_number="T1")
+    await reply(
+        runtime,
+        schedule,
+        "shipping.scheduled",
+        shipment_id="shp_1",
+        tracking_number="T1",
+        carrier="UPS",
+    )
     assert (await staged(runtime))[-1]["type"] == "order.confirmed"
 
     order = (await client.get(f"/orders/{order_id}")).json()
@@ -195,7 +210,10 @@ async def test_stale_reply_is_logged_and_ignored(ctx) -> None:  # type: ignore[n
 
 async def test_reply_for_unknown_order_is_dropped(ctx) -> None:  # type: ignore[no-untyped-def]
     _, runtime = ctx
-    await runtime.handle(event("payment.charged", UUID(int=1), "test", {}))
+    unknown = UUID(int=1)
+    await runtime.handle(
+        event("payment.charged", unknown, "test", {"order_id": str(unknown), "payment_id": "p"})
+    )
     assert await staged(runtime) == []
 
 
@@ -273,3 +291,98 @@ async def test_event_stream_replays_the_saga_log(ctx) -> None:  # type: ignore[n
     # Without a cursor the stream starts at "now" and only sends what happens next.
     response = await stream_events(FakeRequest(), after=None, last_event_id=None)  # type: ignore[arg-type]
     assert [c for c in [c async for c in response.body_iterator] if str(c).startswith("id: ")] == []
+
+
+async def test_event_hub_polls_once_for_every_subscriber(ctx) -> None:  # type: ignore[no-untyped-def]
+    from order_service.events import SagaEventHub, TooManySubscribersError
+
+    client, runtime = ctx
+    hub = SagaEventHub(runtime.sessionmaker, max_subscribers=2)
+    a, b = hub.stream(None), hub.stream(None)
+    first_a, first_b = asyncio.ensure_future(anext(a)), asyncio.ensure_future(anext(b))
+    await asyncio.sleep(0.05)  # both subscribed, both waiting
+    assert hub.subscribers == 2
+    with pytest.raises(TooManySubscribersError):
+        hub.subscribe()
+
+    await client.post("/orders", json=BODY, headers={"Idempotency-Key": "key-hub-1"})
+    assert await hub.poll_once() == 2  # one query, fanned out to both
+    event_a, event_b = await first_a, await first_b
+    assert event_a == event_b and '"saga_state": "RESERVING_INVENTORY"' in event_a[1]
+    await a.aclose()
+    await b.aclose()
+    assert hub.subscribers == 0
+    assert await hub.poll_once() == 0  # nobody listening: no query at all
+
+
+async def test_confirmed_order_can_be_cancelled_and_operator_can_resume(ctx) -> None:  # type: ignore[no-untyped-def]
+    client, runtime = ctx
+    order_id = (
+        await client.post("/orders", json=BODY, headers={"Idempotency-Key": "key-cancel-1"})
+    ).json()["id"]
+    await reply(runtime, (await staged(runtime))[-1], "inventory.reserved", total_cents=1, items=[])
+    await reply(runtime, (await staged(runtime))[-1], "payment.charged", payment_id="p1")
+    await reply(
+        runtime,
+        (await staged(runtime))[-1],
+        "shipping.scheduled",
+        shipment_id="s1",
+        tracking_number="T1",
+        carrier="UPS",
+    )
+    assert (await client.get(f"/orders/{order_id}")).json()["status"] == "CONFIRMED"
+
+    r = await client.post(f"/orders/{order_id}/cancel", json={"reason": "changed my mind"})
+    assert r.status_code == 202, r.text
+    assert r.json()["saga_state"] == "CANCELLING_SHIPMENT" and r.json()["finished_at"] is None
+    assert (await staged(runtime))[-1]["type"] == "shipping.cancel"
+    again = await client.post(f"/orders/{order_id}/cancel")
+    assert again.status_code == 409
+    assert (await client.post(f"/orders/{uuid4()}/cancel")).status_code == 404
+
+    # The shipping service never answers: retries run out and a person is asked.
+    for _ in range(2):
+        async with runtime.sessionmaker() as s, s.begin():
+            await s.execute(update(Saga).values(deadline_at=datetime.now(UTC)))
+        await sweep_timeouts(
+            runtime.sessionmaker,
+            step_timeout=timedelta(seconds=5),
+            max_compensation_attempts=2,
+            retry_backoff=(60,),
+        )
+    stuck = (await client.get("/admin/sagas")).json()
+    assert [(s["order_id"], s["stuck_in"]) for s in stuck] == [(order_id, "CANCELLING_SHIPMENT")]
+
+    resumed = await client.post(f"/admin/orders/{order_id}/resume")
+    assert resumed.status_code == 202, resumed.text
+    assert resumed.json()["saga_state"] == "CANCELLING_SHIPMENT"
+    assert (await client.post(f"/admin/orders/{order_id}/resume")).status_code == 409
+
+    await reply(runtime, (await staged(runtime))[-1], "shipping.cancelled")
+    await reply(runtime, (await staged(runtime))[-1], "payment.refunded")
+    await reply(runtime, (await staged(runtime))[-1], "inventory.released")
+    order = (await client.get(f"/orders/{order_id}")).json()
+    assert order["status"] == "CANCELLED" and order["failure_reason"] == "changed my mind"
+    assert "manual" in [e["kind"] for e in order["timeline"]]
+
+
+async def test_admin_routes_need_the_key_when_one_is_configured(make_db) -> None:  # type: ignore[no-untyped-def]
+    url = await make_db(MIGRATIONS)
+    settings = Settings(database_url=url, retry_delays=(1,), admin_api_key="s3cret-key")
+    app = build_app(settings, start_runtime=False)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.get("/admin/sagas")).status_code == 401
+        wrong = await client.get("/admin/sagas", headers={"X-Admin-Key": "nope"})
+        assert wrong.status_code == 401
+        ok = await client.get("/admin/sagas", headers={"X-Admin-Key": "s3cret-key"})
+        assert ok.status_code == 200 and ok.json() == []
+        config = (await client.get("/config")).json()
+        assert config["step_timeout_seconds"] == 10 and config["retry_delays"] == [1]
+    await app.state.runtime.engine.dispose()
+
+
+def test_step_timeout_must_outlast_the_retry_queues() -> None:
+    with pytest.raises(ValueError, match="sum\\(retry_delays\\)"):
+        Settings(step_timeout_seconds=5, retry_delays=(2, 4))

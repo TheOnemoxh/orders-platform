@@ -2,8 +2,9 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+import pytest
 
-from notification_service.handlers import money, notify, render
+from notification_service.handlers import UnknownEventError, money, notify, render
 from notification_service.main import build_app
 from notification_service.settings import Settings
 from opkit.envelope import event
@@ -31,7 +32,9 @@ def test_templates() -> None:
     cancelled = render(event("order.cancelled", order, "o", {"reason": "no stock"}))
     assert cancelled[1] == "order_cancelled" and "no stock" in cancelled[3]
     ops = render(event("order.requires_attention", order, "o", {"stuck_in": "REFUNDING_PAYMENT"}))
-    assert ops[0] == "ops" and "REFUNDING_PAYMENT" in ops[3]
+    assert ops[0] == "ops" and "REFUNDING_PAYMENT" in ops[3] and "/resume" in ops[3]
+    with pytest.raises(UnknownEventError):
+        render(event("order.shipped", order, "o", {}))
 
 
 async def test_one_notification_per_order_and_template(make_db) -> None:  # type: ignore[no-untyped-def]

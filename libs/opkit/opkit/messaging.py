@@ -9,9 +9,11 @@ Topology (all durable)::
 For each consuming service ``<q>``::
 
     <q>             quorum queue, bound to the routing keys the service handles
-    <q>.retry.N     one queue per attempt with a fixed TTL; when it expires the message
-                    is dead-lettered back into <q>. One queue per delay avoids the
-                    head-of-line blocking you get with per-message TTLs in one queue.
+    <q>.retry.<ms>  one queue per retry delay with a fixed TTL (``<q>.retry.2000ms``);
+                    when it expires the message is dead-lettered back into <q>. One
+                    queue per delay avoids the head-of-line blocking you get with
+                    per-message TTLs in one queue, and naming it by its delay means
+                    changing ``RETRY_DELAYS`` never clashes with queues already declared.
     <q>.dlq         messages that failed every attempt, kept for inspection and replay
 """
 
@@ -30,6 +32,7 @@ from aio_pika.abc import (
 )
 from pydantic import ValidationError
 
+from opkit.contracts import NonRetryableError
 from opkit.envelope import Envelope
 from opkit.logging import get_logger
 from opkit.metrics import MESSAGE_HANDLE_SECONDS, MESSAGES_CONSUMED
@@ -37,10 +40,15 @@ from opkit.metrics import MESSAGE_HANDLE_SECONDS, MESSAGES_CONSUMED
 EXCHANGE = "platform"
 RETRY_EXCHANGE = "platform.retry"
 DEAD_LETTER_EXCHANGE = "platform.dlx"
-DEFAULT_RETRY_DELAYS: tuple[float, ...] = (0.5, 2.0, 5.0, 15.0)
+DEFAULT_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0)
 ATTEMPT_HEADER = "x-attempt"
 
 Handler = Callable[[Envelope], Awaitable[None]]
+
+
+def retry_queue_name(queue: str, delay: float) -> str:
+    return f"{queue}.retry.{int(delay * 1000)}ms"
+
 
 log = get_logger(__name__)
 
@@ -62,6 +70,11 @@ class Broker:
     def is_connected(self) -> bool:
         return self._connection is not None and not self._connection.is_closed
 
+    @property
+    def is_consuming(self) -> bool:
+        """True when every consumer channel is still open."""
+        return all(not channel.is_closed for channel in self._consumer_channels)
+
     async def connect(self, attempts: int = 60, delay: float = 1.0) -> None:
         for attempt in range(1, attempts + 1):
             try:
@@ -77,7 +90,11 @@ class Broker:
         if self._connection is None:  # pragma: no cover - loop above raises first
             raise RuntimeError("could not connect to the broker")
         # Publisher confirms: publish() returns only once the broker has the message.
-        self._channel = await self._connection.channel(publisher_confirms=True)
+        # on_return_raises: a message no queue is bound for fails loudly (and the outbox
+        # retries it) instead of being dropped by the exchange.
+        self._channel = await self._connection.channel(
+            publisher_confirms=True, on_return_raises=True
+        )
         self._exchange, self._retry_exchange = await self._declare_exchanges(self._channel)
 
     @staticmethod
@@ -133,9 +150,10 @@ class Broker:
                 "x-dead-letter-routing-key": queue,
             },
         )
-        for attempt, delay in enumerate(self._retry_delays, start=1):
+        for delay in sorted(set(self._retry_delays)):
+            name = retry_queue_name(queue, delay)
             retry_queue = await channel.declare_queue(
-                f"{queue}.retry.{attempt}",
+                name,
                 durable=True,
                 arguments={
                     "x-message-ttl": int(delay * 1000),
@@ -143,7 +161,7 @@ class Broker:
                     "x-dead-letter-routing-key": queue,
                 },
             )
-            await retry_queue.bind(RETRY_EXCHANGE, routing_key=f"{queue}.retry.{attempt}")
+            await retry_queue.bind(RETRY_EXCHANGE, routing_key=name)
         for binding in bindings:
             await main.bind(EXCHANGE, routing_key=binding)
 
@@ -198,7 +216,8 @@ class Broker:
         attempt: int,
         exc: Exception,
     ) -> None:
-        if attempt < len(self._retry_delays) and self._retry_exchange is not None:
+        retryable = not isinstance(exc, NonRetryableError)
+        if retryable and attempt < len(self._retry_delays) and self._retry_exchange is not None:
             next_attempt = attempt + 1
             log.warning(
                 "message_retry_scheduled",
@@ -220,7 +239,7 @@ class Broker:
                         "x-last-error": repr(exc)[:500],
                     },
                 ),
-                routing_key=f"{queue}.retry.{next_attempt}",
+                routing_key=retry_queue_name(queue, self._retry_delays[attempt]),
             )
             MESSAGES_CONSUMED.labels(self._service, envelope.type, "retry").inc()
             await message.ack()  # only after the retry copy is confirmed by the broker
@@ -231,6 +250,8 @@ class Broker:
                 message_id=str(envelope.message_id),
                 attempts=attempt + 1,
                 error=repr(exc),
+                retryable=retryable,
+                exc_info=exc,
             )
             MESSAGES_CONSUMED.labels(self._service, envelope.type, "dead_letter").inc()
             await message.reject(requeue=False)

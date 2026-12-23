@@ -34,12 +34,19 @@ ADDRESS = {"line1": "Cra 7", "city": "Bogota", "country": "CO"}
 
 @pytest.fixture
 async def platform(make_db, rabbitmq_url: str) -> AsyncIterator[dict[str, Any]]:
-    common = {"rabbitmq_url": rabbitmq_url, "log_json": False, "outbox_poll_interval": 0.1}
+    common = {
+        "rabbitmq_url": rabbitmq_url,
+        "log_json": False,
+        "outbox_poll_interval": 0.1,
+        "retry_delays": (0.2, 0.4, 0.8),
+    }
     runtimes: dict[str, ServiceRuntime] = {
         "order": order_runtime(
             OrderSettings(
                 database_url=await make_db(),
                 step_timeout_seconds=3,
+                max_compensation_attempts=2,
+                compensation_retry_seconds=(1.0,),
                 sweeper_interval_seconds=0.2,
                 **common,
             )
@@ -84,11 +91,13 @@ async def place(client: httpx.AsyncClient, key: str, **overrides: Any) -> str:
     return str(response.json()["id"])
 
 
-async def settle(client: httpx.AsyncClient, order_id: str, timeout: float = 20) -> dict[str, Any]:
+async def settle(
+    client: httpx.AsyncClient, order_id: str, timeout: float = 20, until: str | None = None
+) -> dict[str, Any]:
     deadline = asyncio.get_running_loop().time() + timeout
     while True:
         order = (await client.get(f"/orders/{order_id}")).json()
-        if order["status"] != "PENDING":
+        if (until is None and order["status"] != "PENDING") or order["status"] == until:
             return order  # type: ignore[no-any-return]
         if asyncio.get_running_loop().time() > deadline:
             raise AssertionError(f"order stuck in {order['saga_state']}")
@@ -140,3 +149,39 @@ async def test_payment_timeout_compensates_and_blocks_the_late_charge(platform) 
     assert status == "VOIDED"
     timeline = (await platform["order"].get(f"/orders/{order['id']}")).json()["timeline"]
     assert timeline[-1]["kind"] == "ignored" and timeline[-1]["name"] == "payment.declined"
+
+
+async def test_saga_stuck_on_a_dead_service_recovers_when_it_returns(platform) -> None:  # type: ignore[no-untyped-def]
+    """The payment service dies mid-saga and stays down past every compensation retry.
+
+    The saga parks in REQUIRES_ATTENTION; when payment comes back it works through its
+    queue (the late charge and the refunds, concurrently) and the late
+    ``payment.refunded`` resumes the compensation: no money is kept and the stock is
+    released. Nothing is left half-done.
+    """
+    payment: ServiceRuntime = platform["runtimes"]["payment"]
+    await payment.stop()
+
+    orders = platform["order"]
+    order_id = await place(orders, "inproc-dead-payment")
+    order = await settle(orders, order_id)
+    assert order["status"] == "REQUIRES_ATTENTION"
+    assert order["stuck_in"] == "REFUNDING_PAYMENT"
+    held = (await platform["inventory"].get("/products/KB-MECH-01")).json()
+    assert held["reserved"] == 1  # still held: the refund has not happened yet
+
+    revived = payment_runtime(payment.settings)  # type: ignore[arg-type]
+    platform["runtimes"]["payment"] = revived
+    await revived.start()
+
+    order = await settle(orders, order_id, until="CANCELLED")
+    assert order["failure_reason"] == "payment did not answer in time"
+    async with revived.sessionmaker() as s:
+        status = await s.scalar(select(payments.c.status))
+    # Either the refund voided the payment first, or the late charge ran and was refunded.
+    assert status in {"VOIDED", "REFUNDED"}
+    await asyncio.sleep(0.5)
+    product = (await platform["inventory"].get("/products/KB-MECH-01")).json()
+    assert product["reserved"] == 0
+    kinds = [e["kind"] for e in (await orders.get(f"/orders/{order_id}")).json()["timeline"]]
+    assert "ignored" in kinds  # the late charge's answer was not acted on

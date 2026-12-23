@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from opkit.envelope import Envelope, Kind
 from opkit.logging import get_logger
 from opkit.outbox import add_to_outbox
+from opkit.service import ServiceRuntime
 from payment_service.models import Status, chaos, payments
 
 SOURCE = "payment-service"
@@ -58,8 +59,6 @@ async def charge(session: AsyncSession, envelope: Envelope, *, max_charge_cents:
     p = envelope.payload
     order_id = UUID(p["order_id"])
     settings = (await session.execute(select(chaos))).one()
-    if settings.latency_ms:
-        await asyncio.sleep(settings.latency_ms / 1000)
 
     existing = await _lock_payment(session, order_id)
     if existing is not None:
@@ -129,3 +128,13 @@ async def refund(session: AsyncSession, envelope: Envelope) -> None:
             .values(status=Status.REFUNDED, updated_at=func.now())
         )
     await _reply(session, envelope, "payment.refunded", {"order_id": str(order_id)})
+
+
+async def simulate_latency(runtime: ServiceRuntime, envelope: Envelope) -> None:
+    """Chaos latency, applied before the handler's transaction opens (see Subscription)."""
+    if envelope.type != "payment.charge":
+        return
+    async with runtime.sessionmaker() as session:
+        latency_ms = await session.scalar(select(chaos.c.latency_ms))
+    if latency_ms:
+        await asyncio.sleep(latency_ms / 1000)

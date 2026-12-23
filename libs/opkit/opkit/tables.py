@@ -24,6 +24,7 @@ outbox = Table(
     Column("published_at", DateTime(timezone=True)),
     Column("attempts", Integer, nullable=False, default=0),
     Column("last_error", Text),
+    Column("next_attempt_at", DateTime(timezone=True)),
 )
 
 inbox = Table(

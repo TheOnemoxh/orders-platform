@@ -6,6 +6,7 @@ from uuid import uuid4
 import aio_pika
 import pytest
 
+from opkit.contracts import NonRetryableError
 from opkit.envelope import Envelope, event
 from opkit.messaging import EXCHANGE, Broker
 
@@ -43,7 +44,11 @@ async def test_delivers_matching_routing_keys_only(broker: Broker) -> None:
     async def handler(envelope: Envelope) -> None:
         received.append(envelope)
 
+    async def ignore(envelope: Envelope) -> None:
+        pass
+
     await broker.subscribe(queue, ["evt.order.*"], handler)
+    await broker.subscribe(f"{queue}-sink", ["evt.payment.*"], ignore)
     wanted = event("order.confirmed", uuid4(), "test", {})
     other = event("payment.charged", uuid4(), "test", {})
     for e in (other, wanted):
@@ -108,4 +113,29 @@ async def test_unparseable_message_goes_straight_to_dlq(broker: Broker, rabbitmq
     await conn.close()
     await asyncio.sleep(0.5)
     assert calls == []
+    assert await dlq_depth(rabbitmq_url, queue) == 1
+
+
+async def test_unroutable_message_fails_instead_of_vanishing(broker: Broker) -> None:
+    # No queue is bound for this key: the publish must fail so the outbox retries it.
+    with pytest.raises(aio_pika.exceptions.DeliveryError):
+        await broker.publish(f"evt.nobody.{uuid4().hex}", b"{}", message_id=str(uuid4()))
+
+
+async def test_non_retryable_error_skips_the_retry_queues(
+    broker: Broker, rabbitmq_url: str
+) -> None:
+    queue = f"q-{uuid4().hex[:6]}"
+    attempts: list[int] = []
+
+    async def broken_contract(envelope: Envelope) -> None:
+        attempts.append(1)
+        raise NonRetryableError("payload breaks its contract")
+
+    await broker.subscribe(queue, ["evt.test.broken"], broken_contract)
+    e = event("test.broken", uuid4(), "test", {})
+    await broker.publish(e.routing_key, e.to_bytes(), message_id=str(e.message_id))
+    await wait_until(lambda: len(attempts) == 1)
+    await asyncio.sleep(0.4)  # longer than every retry delay of this broker
+    assert len(attempts) == 1
     assert await dlq_depth(rabbitmq_url, queue) == 1

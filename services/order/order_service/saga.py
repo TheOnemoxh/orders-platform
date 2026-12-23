@@ -17,12 +17,21 @@ Compensations run in reverse order of the work that was done::
 Every participant treats a compensation for work it never did as a *tombstone*: refunding a
 payment that was never charged records it as voided, so a charge command that arrives late
 (after a timeout) is declined instead of taking the customer's money.
+
+A compensation that keeps timing out is re-sent with growing back-off. After the last
+attempt the saga parks in ``REQUIRES_ATTENTION`` and remembers where it stopped
+(``stuck_in``). It is not a dead end: the reply the compensation was waiting for still
+resumes the chain whenever it arrives, and an operator can :func:`resume` it by hand.
+
+A customer can :func:`cancel` an order at any point: an order in flight compensates the way
+a timeout would, and a confirmed order runs the whole compensation chain (cancel the
+shipment, refund the card, put the stock back).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 from uuid import UUID
@@ -70,6 +79,7 @@ class SagaData:
     amount_cents: int | None = None
     compensation_attempts: int = 0
     failure_reason: str | None = None
+    stuck_in: SagaState | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +89,8 @@ class Step:
     events: tuple[Message, ...] = ()
     failure_reason: str | None = None
     updates: dict[str, Any] = field(default_factory=dict)
+    wait_seconds: float | None = None
+    """How long to wait for the next reply. ``None``: the orchestrator's step timeout."""
 
     @property
     def order_status(self) -> OrderStatus:
@@ -167,8 +179,14 @@ def on_reply(d: SagaData, reply: str, payload: dict[str, Any]) -> Step | None:
 
     Stale replies are normal: a participant may answer after the orchestrator already
     timed out and moved on. Ignoring them is safe because compensations are tombstones.
+    A saga parked in ``REQUIRES_ATTENTION`` still accepts the reply its stuck compensation
+    was waiting for, and carries on from there.
     """
     s = SagaState
+    if d.state is s.REQUIRES_ATTENTION:
+        if d.stuck_in is None:
+            return None
+        return on_reply(replace(d, state=d.stuck_in, stuck_in=None), reply, payload)
     match (d.state, reply):
         case (s.RESERVING_INVENTORY, "inventory.reserved"):
             amount = int(payload["total_cents"])
@@ -233,8 +251,15 @@ def on_reply(d: SagaData, reply: str, payload: dict[str, Any]) -> Step | None:
     return None
 
 
-def on_timeout(d: SagaData, max_compensation_attempts: int) -> Step | None:
-    """Next step when a participant did not answer before the deadline."""
+def on_timeout(
+    d: SagaData, max_compensation_attempts: int, retry_backoff: Sequence[float] = ()
+) -> Step | None:
+    """Next step when a participant did not answer before the deadline.
+
+    A compensation is re-sent up to ``max_compensation_attempts`` times; the n-th re-send
+    waits ``retry_backoff[n - 1]`` seconds (the last value repeats; empty means the
+    normal step timeout).
+    """
     s = SagaState
     match d.state:
         case s.RESERVING_INVENTORY:
@@ -252,15 +277,46 @@ def on_timeout(d: SagaData, max_compensation_attempts: int) -> Step | None:
                     events=(
                         (
                             "order.requires_attention",
-                            {"order_id": str(d.order_id), "stuck_in": state.value},
+                            {
+                                "order_id": str(d.order_id),
+                                "customer_id": d.customer_id,
+                                "stuck_in": state.value,
+                            },
                         ),
                     ),
                     failure_reason=f"compensation {state.value} did not complete",
+                    updates={"stuck_in": state.value},
                 )
             # Compensations must eventually succeed: re-send the same idempotent command.
+            wait = retry_backoff[min(attempts, len(retry_backoff)) - 1] if retry_backoff else None
             return Step(
                 state=state,
                 commands=(COMPENSATION_COMMAND[state](d),),
                 updates={"compensation_attempts": attempts},
+                wait_seconds=wait,
             )
+    return None
+
+
+def resume(d: SagaData) -> Step | None:
+    """Operator action: re-send the stuck compensation with a fresh retry budget."""
+    if d.state is not SagaState.REQUIRES_ATTENTION or d.stuck_in is None:
+        return None
+    return Step(
+        state=d.stuck_in,
+        commands=(COMPENSATION_COMMAND[d.stuck_in](d),),
+        updates={"compensation_attempts": 0},
+    )
+
+
+def cancel(d: SagaData, reason: str = "cancelled by the customer") -> Step | None:
+    """Customer action: undo the order. ``None`` if it is already being undone or done."""
+    s = SagaState
+    match d.state:
+        case s.RESERVING_INVENTORY:
+            return _compensate(d, s.RELEASING_INVENTORY, reason)
+        case s.CHARGING_PAYMENT:
+            return _compensate(d, s.REFUNDING_PAYMENT, reason)
+        case s.SCHEDULING_SHIPMENT | s.CONFIRMED:
+            return _compensate(d, s.CANCELLING_SHIPMENT, reason)
     return None

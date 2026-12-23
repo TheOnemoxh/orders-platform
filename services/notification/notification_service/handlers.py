@@ -4,27 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import Column, DateTime, MetaData, Table, Text, Uuid, func
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.types import BigInteger
 
+from notification_service.models import notifications
 from opkit.envelope import Envelope
 from opkit.logging import get_logger
-
-metadata = MetaData()
-notifications = Table(
-    "notifications",
-    metadata,
-    Column("id", BigInteger, primary_key=True),
-    Column("order_id", Uuid, nullable=False),
-    Column("customer_id", Text),
-    Column("channel", Text, nullable=False),
-    Column("template", Text, nullable=False),
-    Column("subject", Text, nullable=False),
-    Column("body", Text, nullable=False),
-    Column("created_at", DateTime(timezone=True), server_default=func.now()),
-)
 
 log = get_logger(__name__)
 
@@ -33,6 +18,10 @@ def money(cents: int | None, currency: str | None) -> str:
     if cents is None:
         return "-"
     return f"{currency or 'USD'} {cents / 100:,.2f}"
+
+
+class UnknownEventError(ValueError):
+    pass
 
 
 def render(envelope: Envelope) -> tuple[str, str, str, str]:
@@ -55,13 +44,16 @@ def render(envelope: Envelope) -> tuple[str, str, str, str]:
                 f"Your order {short} was cancelled",
                 f"Reason: {p.get('reason') or 'unknown'}. Any charge has been refunded.",
             )
-        case _:
+        case "order.requires_attention":
             return (
                 "ops",
                 "order_requires_attention",
                 f"[ops] Order {short} needs a human",
-                f"Compensation stuck in {p.get('stuck_in')}. Check the DLQ and replay it.",
+                f"Compensation stuck in {p.get('stuck_in')} after every retry. Bring that "
+                "service back: its late answer resumes the saga by itself. Otherwise call "
+                f"POST /admin/orders/{envelope.correlation_id}/resume (see docs/runbook.md).",
             )
+    raise UnknownEventError(f"no template for {envelope.type}")
 
 
 async def notify(session: AsyncSession, envelope: Envelope) -> None:

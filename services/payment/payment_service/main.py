@@ -22,6 +22,7 @@ def build_runtime(settings: Settings | None = None) -> ServiceRuntime:
                 ),
                 "payment.refund": handlers.refund,
             },
+            prelude=handlers.simulate_latency,
         ),
     )
 

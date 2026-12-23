@@ -9,7 +9,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from inventory_service.models import products, reservations
-from opkit.service import get_session
+from opkit.service import get_session, require_admin
 
 router = APIRouter(tags=["inventory"])
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -63,7 +63,9 @@ async def get_product(sku: str, session: Session) -> ProductOut:
     return _product(row)
 
 
-@router.put("/products/{sku}/stock", response_model=ProductOut)
+@router.put(
+    "/products/{sku}/stock", response_model=ProductOut, dependencies=[Depends(require_admin)]
+)
 async def set_stock(sku: str, body: StockUpdate, session: Session) -> ProductOut:
     """Restock (or count) a product. Stock can never drop below what is reserved."""
     async with session.begin():

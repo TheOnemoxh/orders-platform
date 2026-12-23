@@ -1,0 +1,951 @@
+{
+  "asyncapi": "3.0.0",
+  "channels": {
+    "cmd_inventory_release": {
+      "address": "cmd.inventory.release",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "cmd_inventory_release": {
+          "$ref": "#/components/messages/cmd_inventory_release"
+        }
+      }
+    },
+    "cmd_inventory_reserve": {
+      "address": "cmd.inventory.reserve",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "cmd_inventory_reserve": {
+          "$ref": "#/components/messages/cmd_inventory_reserve"
+        }
+      }
+    },
+    "cmd_payment_charge": {
+      "address": "cmd.payment.charge",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "cmd_payment_charge": {
+          "$ref": "#/components/messages/cmd_payment_charge"
+        }
+      }
+    },
+    "cmd_payment_refund": {
+      "address": "cmd.payment.refund",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "cmd_payment_refund": {
+          "$ref": "#/components/messages/cmd_payment_refund"
+        }
+      }
+    },
+    "cmd_shipping_cancel": {
+      "address": "cmd.shipping.cancel",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "cmd_shipping_cancel": {
+          "$ref": "#/components/messages/cmd_shipping_cancel"
+        }
+      }
+    },
+    "cmd_shipping_schedule": {
+      "address": "cmd.shipping.schedule",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "cmd_shipping_schedule": {
+          "$ref": "#/components/messages/cmd_shipping_schedule"
+        }
+      }
+    },
+    "evt_inventory_rejected": {
+      "address": "evt.inventory.rejected",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "evt_inventory_rejected": {
+          "$ref": "#/components/messages/evt_inventory_rejected"
+        }
+      }
+    },
+    "evt_inventory_released": {
+      "address": "evt.inventory.released",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "evt_inventory_released": {
+          "$ref": "#/components/messages/evt_inventory_released"
+        }
+      }
+    },
+    "evt_inventory_reserved": {
+      "address": "evt.inventory.reserved",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "evt_inventory_reserved": {
+          "$ref": "#/components/messages/evt_inventory_reserved"
+        }
+      }
+    },
+    "evt_order_cancelled": {
+      "address": "evt.order.cancelled",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "evt_order_cancelled": {
+          "$ref": "#/components/messages/evt_order_cancelled"
+        }
+      }
+    },
+    "evt_order_confirmed": {
+      "address": "evt.order.confirmed",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "evt_order_confirmed": {
+          "$ref": "#/components/messages/evt_order_confirmed"
+        }
+      }
+    },
+    "evt_order_requires_attention": {
+      "address": "evt.order.requires_attention",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "evt_order_requires_attention": {
+          "$ref": "#/components/messages/evt_order_requires_attention"
+        }
+      }
+    },
+    "evt_payment_charged": {
+      "address": "evt.payment.charged",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "evt_payment_charged": {
+          "$ref": "#/components/messages/evt_payment_charged"
+        }
+      }
+    },
+    "evt_payment_declined": {
+      "address": "evt.payment.declined",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "evt_payment_declined": {
+          "$ref": "#/components/messages/evt_payment_declined"
+        }
+      }
+    },
+    "evt_payment_refunded": {
+      "address": "evt.payment.refunded",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "evt_payment_refunded": {
+          "$ref": "#/components/messages/evt_payment_refunded"
+        }
+      }
+    },
+    "evt_shipping_cancelled": {
+      "address": "evt.shipping.cancelled",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "evt_shipping_cancelled": {
+          "$ref": "#/components/messages/evt_shipping_cancelled"
+        }
+      }
+    },
+    "evt_shipping_failed": {
+      "address": "evt.shipping.failed",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "evt_shipping_failed": {
+          "$ref": "#/components/messages/evt_shipping_failed"
+        }
+      }
+    },
+    "evt_shipping_scheduled": {
+      "address": "evt.shipping.scheduled",
+      "description": "Routing key on the 'platform' topic exchange.",
+      "messages": {
+        "evt_shipping_scheduled": {
+          "$ref": "#/components/messages/evt_shipping_scheduled"
+        }
+      }
+    }
+  },
+  "components": {
+    "messages": {
+      "cmd_inventory_release": {
+        "contentType": "application/json",
+        "name": "cmd.inventory.release",
+        "payload": {
+          "properties": {
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id"
+          ],
+          "title": "ReleaseInventory",
+          "type": "object"
+        },
+        "summary": "order-service asks inventory-service to release"
+      },
+      "cmd_inventory_reserve": {
+        "contentType": "application/json",
+        "name": "cmd.inventory.reserve",
+        "payload": {
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/Item"
+              },
+              "minItems": 1,
+              "title": "Items",
+              "type": "array"
+            },
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id",
+            "items"
+          ],
+          "title": "ReserveInventory",
+          "type": "object"
+        },
+        "summary": "order-service asks inventory-service to reserve"
+      },
+      "cmd_payment_charge": {
+        "contentType": "application/json",
+        "name": "cmd.payment.charge",
+        "payload": {
+          "properties": {
+            "amount_cents": {
+              "exclusiveMinimum": 0,
+              "title": "Amount Cents",
+              "type": "integer"
+            },
+            "currency": {
+              "const": "USD",
+              "title": "Currency",
+              "type": "string"
+            },
+            "customer_id": {
+              "minLength": 1,
+              "title": "Customer Id",
+              "type": "string"
+            },
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id",
+            "customer_id",
+            "amount_cents",
+            "currency"
+          ],
+          "title": "ChargePayment",
+          "type": "object"
+        },
+        "summary": "order-service asks payment-service to charge"
+      },
+      "cmd_payment_refund": {
+        "contentType": "application/json",
+        "name": "cmd.payment.refund",
+        "payload": {
+          "properties": {
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id"
+          ],
+          "title": "RefundPayment",
+          "type": "object"
+        },
+        "summary": "order-service asks payment-service to refund"
+      },
+      "cmd_shipping_cancel": {
+        "contentType": "application/json",
+        "name": "cmd.shipping.cancel",
+        "payload": {
+          "properties": {
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id"
+          ],
+          "title": "CancelShipment",
+          "type": "object"
+        },
+        "summary": "order-service asks shipping-service to cancel"
+      },
+      "cmd_shipping_schedule": {
+        "contentType": "application/json",
+        "name": "cmd.shipping.schedule",
+        "payload": {
+          "properties": {
+            "address": {
+              "$ref": "#/components/schemas/Address"
+            },
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/Item"
+              },
+              "minItems": 1,
+              "title": "Items",
+              "type": "array"
+            },
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id",
+            "address",
+            "items"
+          ],
+          "title": "ScheduleShipment",
+          "type": "object"
+        },
+        "summary": "order-service asks shipping-service to schedule"
+      },
+      "evt_inventory_rejected": {
+        "contentType": "application/json",
+        "name": "evt.inventory.rejected",
+        "payload": {
+          "properties": {
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            },
+            "reason": {
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id",
+            "reason"
+          ],
+          "title": "Failure",
+          "type": "object"
+        },
+        "summary": "inventory-service answers the orchestrator: inventory.rejected"
+      },
+      "evt_inventory_released": {
+        "contentType": "application/json",
+        "name": "evt.inventory.released",
+        "payload": {
+          "properties": {
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id"
+          ],
+          "title": "InventoryReleased",
+          "type": "object"
+        },
+        "summary": "inventory-service answers the orchestrator: inventory.released"
+      },
+      "evt_inventory_reserved": {
+        "contentType": "application/json",
+        "name": "evt.inventory.reserved",
+        "payload": {
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/PricedItem"
+              },
+              "title": "Items",
+              "type": "array"
+            },
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            },
+            "total_cents": {
+              "minimum": 0,
+              "title": "Total Cents",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "order_id",
+            "total_cents",
+            "items"
+          ],
+          "title": "InventoryReserved",
+          "type": "object"
+        },
+        "summary": "inventory-service answers the orchestrator: inventory.reserved"
+      },
+      "evt_order_cancelled": {
+        "contentType": "application/json",
+        "name": "evt.order.cancelled",
+        "payload": {
+          "properties": {
+            "customer_id": {
+              "title": "Customer Id",
+              "type": "string"
+            },
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reason"
+            }
+          },
+          "required": [
+            "order_id",
+            "customer_id",
+            "reason"
+          ],
+          "title": "OrderCancelled",
+          "type": "object"
+        },
+        "summary": "order-service announces order.cancelled"
+      },
+      "evt_order_confirmed": {
+        "contentType": "application/json",
+        "name": "evt.order.confirmed",
+        "payload": {
+          "properties": {
+            "amount_cents": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Amount Cents"
+            },
+            "currency": {
+              "const": "USD",
+              "title": "Currency",
+              "type": "string"
+            },
+            "customer_id": {
+              "title": "Customer Id",
+              "type": "string"
+            },
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            },
+            "tracking_number": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tracking Number"
+            }
+          },
+          "required": [
+            "order_id",
+            "customer_id",
+            "amount_cents",
+            "currency",
+            "tracking_number"
+          ],
+          "title": "OrderConfirmed",
+          "type": "object"
+        },
+        "summary": "order-service announces order.confirmed"
+      },
+      "evt_order_requires_attention": {
+        "contentType": "application/json",
+        "name": "evt.order.requires_attention",
+        "payload": {
+          "properties": {
+            "customer_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Customer Id"
+            },
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            },
+            "stuck_in": {
+              "title": "Stuck In",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id",
+            "stuck_in"
+          ],
+          "title": "OrderRequiresAttention",
+          "type": "object"
+        },
+        "summary": "order-service announces order.requires_attention"
+      },
+      "evt_payment_charged": {
+        "contentType": "application/json",
+        "name": "evt.payment.charged",
+        "payload": {
+          "properties": {
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            },
+            "payment_id": {
+              "title": "Payment Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id",
+            "payment_id"
+          ],
+          "title": "PaymentCharged",
+          "type": "object"
+        },
+        "summary": "payment-service answers the orchestrator: payment.charged"
+      },
+      "evt_payment_declined": {
+        "contentType": "application/json",
+        "name": "evt.payment.declined",
+        "payload": {
+          "properties": {
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            },
+            "reason": {
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id",
+            "reason"
+          ],
+          "title": "Failure",
+          "type": "object"
+        },
+        "summary": "payment-service answers the orchestrator: payment.declined"
+      },
+      "evt_payment_refunded": {
+        "contentType": "application/json",
+        "name": "evt.payment.refunded",
+        "payload": {
+          "properties": {
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id"
+          ],
+          "title": "PaymentRefunded",
+          "type": "object"
+        },
+        "summary": "payment-service answers the orchestrator: payment.refunded"
+      },
+      "evt_shipping_cancelled": {
+        "contentType": "application/json",
+        "name": "evt.shipping.cancelled",
+        "payload": {
+          "properties": {
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id"
+          ],
+          "title": "ShipmentCancelled",
+          "type": "object"
+        },
+        "summary": "shipping-service answers the orchestrator: shipping.cancelled"
+      },
+      "evt_shipping_failed": {
+        "contentType": "application/json",
+        "name": "evt.shipping.failed",
+        "payload": {
+          "properties": {
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            },
+            "reason": {
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id",
+            "reason"
+          ],
+          "title": "Failure",
+          "type": "object"
+        },
+        "summary": "shipping-service answers the orchestrator: shipping.failed"
+      },
+      "evt_shipping_scheduled": {
+        "contentType": "application/json",
+        "name": "evt.shipping.scheduled",
+        "payload": {
+          "properties": {
+            "carrier": {
+              "title": "Carrier",
+              "type": "string"
+            },
+            "eta": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Eta"
+            },
+            "order_id": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            },
+            "shipment_id": {
+              "title": "Shipment Id",
+              "type": "string"
+            },
+            "tracking_number": {
+              "title": "Tracking Number",
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id",
+            "shipment_id",
+            "tracking_number",
+            "carrier"
+          ],
+          "title": "ShipmentScheduled",
+          "type": "object"
+        },
+        "summary": "shipping-service answers the orchestrator: shipping.scheduled"
+      }
+    },
+    "schemas": {
+      "Address": {
+        "additionalProperties": true,
+        "properties": {
+          "city": {
+            "minLength": 1,
+            "title": "City",
+            "type": "string"
+          },
+          "country": {
+            "pattern": "^[A-Z]{2}$",
+            "title": "Country",
+            "type": "string"
+          },
+          "line1": {
+            "minLength": 1,
+            "title": "Line1",
+            "type": "string"
+          }
+        },
+        "required": [
+          "line1",
+          "city",
+          "country"
+        ],
+        "title": "Address",
+        "type": "object"
+      },
+      "Envelope": {
+        "properties": {
+          "causation_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "correlation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "cmd",
+              "evt"
+            ]
+          },
+          "message_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "schema_version": {
+            "default": 1,
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "trace": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "kind",
+          "type",
+          "correlation_id",
+          "source"
+        ],
+        "type": "object"
+      },
+      "Item": {
+        "properties": {
+          "quantity": {
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Quantity",
+            "type": "integer"
+          },
+          "sku": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Sku",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sku",
+          "quantity"
+        ],
+        "title": "Item",
+        "type": "object"
+      },
+      "PricedItem": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "quantity": {
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Quantity",
+            "type": "integer"
+          },
+          "sku": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Sku",
+            "type": "string"
+          },
+          "unit_price_cents": {
+            "minimum": 0,
+            "title": "Unit Price Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sku",
+          "quantity",
+          "name",
+          "unit_price_cents"
+        ],
+        "title": "PricedItem",
+        "type": "object"
+      }
+    }
+  },
+  "defaultContentType": "application/json",
+  "info": {
+    "description": "Every command and event on the bus. Generated from libs/opkit/opkit/contracts.py by scripts/asyncapi.py; do not edit by hand. Each message is wrapped in the Envelope (message_id, correlation_id = order id, causation_id, trace context).",
+    "title": "Orders Platform messages",
+    "version": "1.0.0"
+  },
+  "operations": {
+    "publish_cmd_inventory_release": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/cmd_inventory_release"
+      },
+      "summary": "order-service asks inventory-service to release"
+    },
+    "publish_cmd_inventory_reserve": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/cmd_inventory_reserve"
+      },
+      "summary": "order-service asks inventory-service to reserve"
+    },
+    "publish_cmd_payment_charge": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/cmd_payment_charge"
+      },
+      "summary": "order-service asks payment-service to charge"
+    },
+    "publish_cmd_payment_refund": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/cmd_payment_refund"
+      },
+      "summary": "order-service asks payment-service to refund"
+    },
+    "publish_cmd_shipping_cancel": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/cmd_shipping_cancel"
+      },
+      "summary": "order-service asks shipping-service to cancel"
+    },
+    "publish_cmd_shipping_schedule": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/cmd_shipping_schedule"
+      },
+      "summary": "order-service asks shipping-service to schedule"
+    },
+    "publish_evt_inventory_rejected": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/evt_inventory_rejected"
+      },
+      "summary": "inventory-service answers the orchestrator: inventory.rejected"
+    },
+    "publish_evt_inventory_released": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/evt_inventory_released"
+      },
+      "summary": "inventory-service answers the orchestrator: inventory.released"
+    },
+    "publish_evt_inventory_reserved": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/evt_inventory_reserved"
+      },
+      "summary": "inventory-service answers the orchestrator: inventory.reserved"
+    },
+    "publish_evt_order_cancelled": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/evt_order_cancelled"
+      },
+      "summary": "order-service announces order.cancelled"
+    },
+    "publish_evt_order_confirmed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/evt_order_confirmed"
+      },
+      "summary": "order-service announces order.confirmed"
+    },
+    "publish_evt_order_requires_attention": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/evt_order_requires_attention"
+      },
+      "summary": "order-service announces order.requires_attention"
+    },
+    "publish_evt_payment_charged": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/evt_payment_charged"
+      },
+      "summary": "payment-service answers the orchestrator: payment.charged"
+    },
+    "publish_evt_payment_declined": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/evt_payment_declined"
+      },
+      "summary": "payment-service answers the orchestrator: payment.declined"
+    },
+    "publish_evt_payment_refunded": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/evt_payment_refunded"
+      },
+      "summary": "payment-service answers the orchestrator: payment.refunded"
+    },
+    "publish_evt_shipping_cancelled": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/evt_shipping_cancelled"
+      },
+      "summary": "shipping-service answers the orchestrator: shipping.cancelled"
+    },
+    "publish_evt_shipping_failed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/evt_shipping_failed"
+      },
+      "summary": "shipping-service answers the orchestrator: shipping.failed"
+    },
+    "publish_evt_shipping_scheduled": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/evt_shipping_scheduled"
+      },
+      "summary": "shipping-service answers the orchestrator: shipping.scheduled"
+    }
+  }
+}

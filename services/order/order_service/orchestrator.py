@@ -12,13 +12,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from opkit.envelope import Envelope, command, event
 from opkit.logging import get_logger
-from opkit.outbox import add_to_outbox
+from opkit.outbox import add_to_outbox, after_commit
 from order_service import saga
 from order_service.metrics import SAGA_DURATION, SAGA_TIMEOUTS, SAGAS_FINISHED
 from order_service.models import Order, Saga, SagaLog
@@ -39,6 +39,7 @@ def to_data(order: Order, row: Saga) -> saga.SagaData:
         amount_cents=order.total_cents,
         compensation_attempts=row.compensation_attempts,
         failure_reason=order.failure_reason,
+        stuck_in=saga.SagaState(row.stuck_in) if row.stuck_in else None,
     )
 
 
@@ -98,9 +99,13 @@ async def apply(
         row.tracking_number = updates.get("tracking_number")
     if "compensation_attempts" in updates:
         row.compensation_attempts = updates["compensation_attempts"]
+    row.stuck_in = updates.get("stuck_in")
 
     terminal = step.state in saga.TERMINAL
-    row.deadline_at = None if terminal else now + step_timeout
+    wait = timedelta(seconds=step.wait_seconds) if step.wait_seconds else step_timeout
+    row.deadline_at = None if terminal else now + wait
+    if not terminal:
+        row.finished_at = None  # resumed by an operator, or a confirmed order being cancelled
 
     if previous != step.state.value:
         record(session, order.id, "state", f"{previous} -> {step.state.value}", step.state.value)
@@ -120,9 +125,13 @@ async def apply(
     if terminal and row.finished_at is None:
         row.finished_at = now
         outcome = step.state.value.lower()
-        SAGAS_FINISHED.labels(outcome).inc()
-        created = order.created_at or now
-        SAGA_DURATION.labels(outcome).observe((now - created).total_seconds())
+        seconds = (now - (order.created_at or now)).total_seconds()
+
+        def count() -> None:  # only once the transaction really committed
+            SAGAS_FINISHED.labels(outcome).inc()
+            SAGA_DURATION.labels(outcome).observe(seconds)
+
+        after_commit(session, count)
         log.info("saga_finished", order_id=str(order.id), outcome=outcome)
 
 
@@ -150,11 +159,42 @@ async def handle_reply(
     await apply(session, order, row, step, step_timeout=step_timeout, cause=envelope)
 
 
+async def operator_step(
+    session: AsyncSession,
+    order_id: UUID,
+    action: str,
+    *,
+    step_timeout: timedelta,
+    reason: str | None = None,
+) -> tuple[Order, Saga] | None:
+    """Apply a manual action (``resume`` or ``cancel``) to one saga, in the caller's transaction.
+
+    Returns ``None`` if the order does not exist; raises :class:`InvalidTransitionError` if
+    the saga's state does not allow the action.
+    """
+    loaded = await load_for_update(session, order_id)
+    if loaded is None:
+        return None
+    order, row = loaded
+    data = to_data(order, row)
+    step = saga.resume(data) if action == "resume" else saga.cancel(data, reason or "cancelled")
+    if step is None:
+        raise InvalidTransitionError(f"cannot {action} an order whose saga is {row.state}")
+    record(session, order.id, "manual", action, row.state, {"reason": reason} if reason else {})
+    await apply(session, order, row, step, step_timeout=step_timeout)
+    return order, row
+
+
+class InvalidTransitionError(Exception):
+    pass
+
+
 async def sweep_timeouts(
     sessionmaker: async_sessionmaker[AsyncSession],
     *,
     step_timeout: timedelta,
     max_compensation_attempts: int,
+    retry_backoff: tuple[float, ...] = (),
     batch: int = 50,
 ) -> int:
     """Fire the timeout transition for every saga past its deadline. Safe on N replicas."""
@@ -175,11 +215,11 @@ async def sweep_timeouts(
             )
             if order is None:  # pragma: no cover
                 continue
-            step = saga.on_timeout(to_data(order, row), max_compensation_attempts)
+            step = saga.on_timeout(to_data(order, row), max_compensation_attempts, retry_backoff)
             if step is None:  # pragma: no cover - terminal sagas have no deadline
                 row.deadline_at = None
                 continue
-            SAGA_TIMEOUTS.labels(row.state).inc()
+            after_commit(session, SAGA_TIMEOUTS.labels(row.state).inc)
             record(session, order.id, "timeout", f"{row.state} timed out", row.state)
             await apply(session, order, row, step, step_timeout=step_timeout)
             handled += 1
@@ -191,6 +231,7 @@ async def run_sweeper(
     *,
     step_timeout: timedelta,
     max_compensation_attempts: int,
+    retry_backoff: tuple[float, ...] = (),
     interval: float,
 ) -> None:
     while True:
@@ -199,9 +240,40 @@ async def run_sweeper(
                 sessionmaker,
                 step_timeout=step_timeout,
                 max_compensation_attempts=max_compensation_attempts,
+                retry_backoff=retry_backoff,
             )
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
-            log.error("sweeper_error", error=repr(exc))
+        except Exception:
+            log.exception("sweeper_error")
+        await asyncio.sleep(interval)
+
+
+async def purge_finished(
+    sessionmaker: async_sessionmaker[AsyncSession], older_than: timedelta, batch: int = 500
+) -> int:
+    """Delete finished orders older than ``older_than`` (items, saga and log cascade)."""
+    cutoff = datetime.now(UTC) - older_than
+    deleted = 0
+    while True:
+        async with sessionmaker() as session, session.begin():
+            ids = select(Saga.order_id).where(Saga.finished_at < cutoff).limit(batch)
+            result = await session.execute(delete(Order).where(Order.id.in_(ids)))
+        count = int(result.rowcount or 0)  # type: ignore[attr-defined]
+        deleted += count
+        if count < batch:
+            return deleted
+
+
+async def run_retention(
+    sessionmaker: async_sessionmaker[AsyncSession], older_than: timedelta, interval: float = 3600
+) -> None:
+    while True:
+        try:
+            if deleted := await purge_finished(sessionmaker, older_than):
+                log.info("old_orders_purged", count=deleted)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("retention_error")
         await asyncio.sleep(interval)

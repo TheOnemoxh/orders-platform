@@ -57,6 +57,7 @@ class Saga(Base):
     state: Mapped[str] = mapped_column(Text)
     deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     compensation_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    stuck_in: Mapped[str | None] = mapped_column(Text)
     payment_id: Mapped[str | None] = mapped_column(Text)
     shipment_id: Mapped[str | None] = mapped_column(Text)
     tracking_number: Mapped[str | None] = mapped_column(Text)

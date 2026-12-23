@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from notification_service.handlers import notifications
+from notification_service.models import notifications
 from opkit.service import get_session
 
 router = APIRouter(tags=["notifications"])

@@ -12,6 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from opkit.service import get_session
 from shipping_service.models import chaos, shipments
 
+MAX_LATENCY_MS = 15_000
+"""Enough to show a step timing out, short enough that a visitor cannot park the demo."""
+
 router = APIRouter(tags=["shipping"])
 Session = Annotated[AsyncSession, Depends(get_session)]
 
@@ -29,7 +32,7 @@ class ShipmentOut(BaseModel):
 
 
 class Chaos(BaseModel):
-    latency_ms: int = Field(0, ge=0, le=60_000)
+    latency_ms: int = Field(0, ge=0, le=MAX_LATENCY_MS)
     fail_all: bool = False
 
 

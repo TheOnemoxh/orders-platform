@@ -9,21 +9,25 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
+from typing import Annotated, Any
 
 import structlog
-from fastapi import APIRouter, FastAPI, Request, Response
+from fastapi import APIRouter, FastAPI, Header, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from opentelemetry.trace import SpanKind
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from opkit import contracts
 from opkit.db import create_engine, create_sessionmaker
 from opkit.envelope import Envelope
 from opkit.inbox import claim
@@ -37,6 +41,7 @@ from opkit.telemetry import extract_context, setup_tracing, tracer
 
 MessageHandler = Callable[[AsyncSession, Envelope], Awaitable[None]]
 BackgroundTask = Callable[["ServiceRuntime"], Awaitable[None]]
+Prelude = Callable[["ServiceRuntime", Envelope], Awaitable[None]]
 
 log = get_logger(__name__)
 
@@ -47,6 +52,9 @@ class Subscription:
 
     bindings: Sequence[str]
     handlers: dict[str, MessageHandler]
+    prelude: Prelude | None = None
+    """Runs before the handler's transaction opens (e.g. simulated latency), so slow
+    work there never holds a database connection or row locks."""
 
 
 @dataclass
@@ -55,12 +63,16 @@ class ServiceRuntime:
     migrations: Path
     subscription: Subscription | None = None
     background: Sequence[BackgroundTask] = ()
+    extensions: dict[str, Any] = field(default_factory=dict)
+    """Service-specific objects that routes reach through the runtime (e.g. an event hub)."""
     _tasks: list[asyncio.Task[None]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.engine = create_engine(self.settings.database_url, self.settings.db_pool_size)
         self.sessionmaker = create_sessionmaker(self.engine)
-        self.broker = Broker(self.settings.rabbitmq_url, self.settings.service_name)
+        self.broker = Broker(
+            self.settings.rabbitmq_url, self.settings.service_name, self.settings.retry_delays
+        )
         self.relay = OutboxRelay(
             self.sessionmaker,
             self.broker,
@@ -68,6 +80,7 @@ class ServiceRuntime:
             batch_size=self.settings.outbox_batch_size,
             poll_interval=self.settings.outbox_poll_interval,
             retention=timedelta(hours=self.settings.outbox_retention_hours),
+            inbox_retention=timedelta(days=self.settings.inbox_retention_days),
         )
 
     @property
@@ -75,7 +88,11 @@ class ServiceRuntime:
         return str(self.settings.service_name)
 
     async def handle(self, envelope: Envelope) -> None:
-        """Run the handler for one message inside a transaction guarded by the inbox."""
+        """Run the handler for one message inside a transaction guarded by the inbox.
+
+        The payload is checked against its contract first: a message that breaks it raises
+        :class:`~opkit.contracts.NonRetryableError` and goes straight to the DLQ.
+        """
         if self.subscription is None:
             return
         handler = self.subscription.handlers.get(envelope.type)
@@ -95,6 +112,10 @@ class ServiceRuntime:
                     "saga.correlation_id": str(envelope.correlation_id),
                 },
             ):
+                if handler is not None:
+                    contracts.validate(envelope)
+                    if self.subscription.prelude is not None:
+                        await self.subscription.prelude(self, envelope)
                 async with self.sessionmaker() as session, session.begin():
                     if not await claim(session, envelope.message_id, self.queue, envelope.type):
                         MESSAGES_CONSUMED.labels(self.queue, envelope.type, "duplicate").inc()
@@ -134,8 +155,8 @@ class ServiceRuntime:
                     return
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:
-                    log.error("background_task_crashed", task=name, error=repr(exc))
+                except Exception:
+                    log.exception("background_task_crashed", task=name)
                     await asyncio.sleep(1)
 
         self._tasks.append(asyncio.create_task(supervised(), name=name))
@@ -159,6 +180,8 @@ class ServiceRuntime:
         except Exception as exc:
             checks["database"] = f"error: {exc.__class__.__name__}"
         checks["broker"] = "ok" if self.broker.is_connected else "disconnected"
+        if self.subscription is not None:
+            checks["consumer"] = "ok" if self.broker.is_consuming else "stopped"
         return all(v == "ok" for v in checks.values()), checks
 
 
@@ -184,14 +207,25 @@ def create_app(
     @app.middleware("http")
     async def http_metrics(request: Request, call_next):  # type: ignore[no-untyped-def]
         started = time.perf_counter()
-        response: Response = await call_next(request)
-        route = request.scope.get("route")
-        path = getattr(route, "path", "unmatched")
-        if path not in ("/metrics", "/healthz", "/readyz"):
-            HTTP_REQUESTS.labels(service, request.method, path, str(response.status_code)).inc()
-            HTTP_LATENCY.labels(service, request.method, path).observe(
-                time.perf_counter() - started
-            )
+        status = 500
+        try:
+            response: Response = await call_next(request)
+            status = response.status_code
+        finally:  # an unhandled exception still counts, as the 500 it becomes
+            route = request.scope.get("route")
+            path = getattr(route, "path", "unmatched")
+            if path not in ("/metrics", "/healthz", "/readyz"):
+                elapsed = time.perf_counter() - started
+                HTTP_REQUESTS.labels(service, request.method, path, str(status)).inc()
+                HTTP_LATENCY.labels(service, request.method, path).observe(elapsed)
+                if runtime.settings.access_log:
+                    log.info(
+                        "http_request",
+                        method=request.method,
+                        route=path,
+                        status=status,
+                        duration_ms=round(elapsed * 1000, 1),
+                    )
         return response
 
     @app.get("/healthz", include_in_schema=False)
@@ -210,6 +244,15 @@ def create_app(
     for router in routers:
         app.include_router(router)
 
+    if runtime.settings.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=runtime.settings.cors_origins,
+            allow_methods=["GET", "POST", "PUT"],
+            allow_headers=["Content-Type", "Idempotency-Key", "X-Admin-Key"],
+            expose_headers=["Location", "Idempotent-Replayed"],
+        )
+
     if runtime.settings.otlp_endpoint:
         from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
         from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
@@ -219,6 +262,18 @@ def create_app(
             engine=runtime.engine.sync_engine
         )
     return app
+
+
+async def require_admin(
+    request: Request, x_admin_key: Annotated[str | None, Header()] = None
+) -> None:
+    """FastAPI dependency for operator routes: checks ``X-Admin-Key`` when a key is set.
+
+    Without ``ADMIN_API_KEY`` (local development) admin routes stay open.
+    """
+    expected = request.app.state.runtime.settings.admin_api_key
+    if expected and not (x_admin_key and secrets.compare_digest(x_admin_key, expected)):
+        raise HTTPException(401, "this route needs a valid X-Admin-Key header")
 
 
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:

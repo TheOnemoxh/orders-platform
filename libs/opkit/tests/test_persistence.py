@@ -1,17 +1,25 @@
 """Outbox, inbox and migrations against a real Postgres."""
 
 import asyncio
+import contextlib
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
 import asyncpg
-from sqlalchemy import func, select
+import pytest
+from sqlalchemy import func, select, update
 
 from opkit.envelope import Envelope, event
 from opkit.inbox import claim
-from opkit.migrate import OPKIT_MIGRATIONS, apply_migrations, to_asyncpg_dsn
-from opkit.outbox import OutboxRelay, add_to_outbox
-from opkit.tables import outbox
+from opkit.migrate import (
+    OPKIT_MIGRATIONS,
+    MigrationChangedError,
+    apply_migrations,
+    to_asyncpg_dsn,
+)
+from opkit.outbox import OutboxRelay, add_to_outbox, after_commit, backoff
+from opkit.tables import inbox, outbox
 
 
 class FakePublisher:
@@ -65,9 +73,51 @@ async def test_failed_publish_is_retried_without_blocking_the_rest(make_db, sess
     assert failed is not None and "broker down" in failed
 
     publisher.fail_on = None
+    assert await relay.run_once() == 0  # backing off: not retried on the very next poll
+    async with sessions() as s, s.begin():
+        await s.execute(update(outbox).values(next_attempt_at=datetime.now(UTC)))
     assert await relay.run_once() == 1
     assert sorted(e.payload["n"] for _, e in publisher.published) == [0, 1, 2, 3, 4]
     assert await relay.pending() == 0
+
+
+async def test_corrupt_row_backs_off_without_blocking_the_batch(make_db, sessions_for) -> None:
+    sessions = sessions_for(await make_db())
+    async with sessions() as s, s.begin():
+        await s.execute(
+            outbox.insert().values(
+                id=uuid4(),
+                routing_key="evt.order.confirmed",
+                message={"not": "an envelope"},
+                created_at=datetime.now(UTC) - timedelta(seconds=1),  # first in line
+                attempts=0,
+            )
+        )
+        await add_to_outbox(s, event("order.confirmed", uuid4(), "test", {"n": 1}))
+    publisher = FakePublisher()
+    relay = OutboxRelay(sessions, publisher, "test")
+    assert await relay.run_once() == 1
+    async with sessions() as s:
+        bad = (await s.execute(select(outbox).where(outbox.c.published_at.is_(None)))).one()
+    assert bad.attempts == 1 and "validation error" in bad.last_error
+    assert bad.next_attempt_at > datetime.now(UTC)
+
+
+def test_backoff_doubles_up_to_a_cap() -> None:
+    assert [backoff(n).total_seconds() for n in (1, 2, 3, 4)] == [1, 2, 4, 8]
+    assert backoff(50).total_seconds() == 300
+
+
+async def test_after_commit_runs_only_when_the_transaction_commits(make_db, sessions_for) -> None:
+    sessions = sessions_for(await make_db())
+    calls: list[str] = []
+    async with sessions() as s, s.begin():
+        after_commit(s, lambda: calls.append("committed"))
+    with contextlib.suppress(RuntimeError):
+        async with sessions() as s, s.begin():
+            after_commit(s, lambda: calls.append("rolled back"))
+            raise RuntimeError
+    assert calls == ["committed"]
 
 
 async def test_two_relays_never_publish_the_same_row(make_db, sessions_for) -> None:
@@ -135,6 +185,23 @@ async def test_purge_removes_only_old_published_rows(make_db, sessions_for) -> N
         assert await s.scalar(select(func.count()).select_from(outbox)) == 1
 
 
+async def test_purge_prunes_the_inbox_by_age(make_db, sessions_for) -> None:
+    sessions = sessions_for(await make_db())
+    old, recent = uuid4(), uuid4()
+    async with sessions() as s, s.begin():
+        await claim(s, old, "svc", "order.confirmed")
+        await claim(s, recent, "svc", "order.confirmed")
+        await s.execute(
+            update(inbox)
+            .where(inbox.c.message_id == old)
+            .values(processed_at=datetime.now(UTC) - timedelta(days=8))
+        )
+    relay = OutboxRelay(sessions, FakePublisher(), "test", inbox_retention=timedelta(days=7))
+    assert await relay.purge_published() == 1
+    async with sessions() as s:
+        assert await s.scalar(select(inbox.c.message_id)) == recent
+
+
 async def test_migrations_are_idempotent_and_safe_to_run_concurrently(
     postgres_url, tmp_path: Path
 ) -> None:
@@ -147,12 +214,18 @@ async def test_migrations_are_idempotent_and_safe_to_run_concurrently(
     sources = [("opkit", OPKIT_MIGRATIONS), ("svc", tmp_path)]
 
     results = await asyncio.gather(*(apply_migrations(url, sources) for _ in range(4)))
-    assert sorted(len(r) for r in results) == [0, 0, 0, 2]  # exactly one replica applied them
+    applied = len(list(OPKIT_MIGRATIONS.glob("*.sql"))) + 1
+    assert sorted(len(r) for r in results) == [0, 0, 0, applied]  # exactly one replica did it
     assert await apply_migrations(url, sources) == []
 
     conn = await asyncpg.connect(to_asyncpg_dsn(url))
     assert await conn.fetchval("SELECT count(*) FROM t") == 1
     await conn.close()
+
+    # Editing a migration that already ran is refused instead of silently skipped.
+    (tmp_path / "0001_t.sql").write_text("CREATE TABLE t (id bigint);")
+    with pytest.raises(MigrationChangedError, match=r"svc/0001_t\.sql"):
+        await apply_migrations(url, sources)
 
 
 async def test_connect_waits_for_the_database_then_gives_up() -> None:

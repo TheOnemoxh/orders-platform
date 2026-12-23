@@ -150,3 +150,57 @@ def test_compensation_timeouts_resend_then_escalate() -> None:
 @pytest.mark.parametrize("state", sorted(saga.TERMINAL))
 def test_terminal_states_do_not_time_out(state: SagaState) -> None:
     assert saga.on_timeout(data(state), 3) is None
+
+
+def test_compensation_retries_back_off_and_remember_where_they_stopped() -> None:
+    d = data(S.REFUNDING_PAYMENT)
+    waits = []
+    for attempts in range(3):
+        step = saga.on_timeout(replace(d, compensation_attempts=attempts), 4, (30, 120))
+        assert step and step.state is S.REFUNDING_PAYMENT
+        waits.append(step.wait_seconds)
+    assert waits == [30, 120, 120]  # the last value repeats
+    stuck = saga.on_timeout(replace(d, compensation_attempts=3), 4, (30, 120))
+    assert stuck and stuck.state is S.REQUIRES_ATTENTION
+    assert stuck.updates["stuck_in"] == "REFUNDING_PAYMENT"
+    assert stuck.events[0][1]["stuck_in"] == "REFUNDING_PAYMENT"
+
+
+def test_late_reply_resumes_a_saga_that_asked_for_a_person() -> None:
+    d = data(S.REQUIRES_ATTENTION, stuck_in=S.REFUNDING_PAYMENT)
+    step = saga.on_reply(d, "payment.refunded", {})
+    assert step and step.state is S.RELEASING_INVENTORY
+    assert types(step.commands) == ["inventory.release"]
+    # Replies the stuck step was not waiting for are still ignored.
+    assert saga.on_reply(d, "inventory.released", {}) is None
+    assert saga.on_reply(data(S.REQUIRES_ATTENTION), "payment.refunded", {}) is None
+
+
+def test_operator_resume_resends_the_stuck_compensation() -> None:
+    step = saga.resume(data(S.REQUIRES_ATTENTION, stuck_in=S.CANCELLING_SHIPMENT))
+    assert step and step.state is S.CANCELLING_SHIPMENT
+    assert types(step.commands) == ["shipping.cancel"]
+    assert step.updates == {"compensation_attempts": 0}
+    assert saga.resume(data(S.CONFIRMED)) is None
+
+
+@pytest.mark.parametrize(
+    ("state", "first"),
+    [
+        (S.RESERVING_INVENTORY, S.RELEASING_INVENTORY),
+        (S.CHARGING_PAYMENT, S.REFUNDING_PAYMENT),
+        (S.SCHEDULING_SHIPMENT, S.CANCELLING_SHIPMENT),
+        (S.CONFIRMED, S.CANCELLING_SHIPMENT),
+    ],
+)
+def test_cancel_undoes_whatever_was_done(state: SagaState, first: SagaState) -> None:
+    step = saga.cancel(data(state), "changed my mind")
+    assert step and step.state is first
+    assert step.failure_reason == "changed my mind"
+
+
+@pytest.mark.parametrize(
+    "state", [S.CANCELLED, S.REFUNDING_PAYMENT, S.RELEASING_INVENTORY, S.REQUIRES_ATTENTION]
+)
+def test_cancel_is_refused_once_undoing_has_started(state: SagaState) -> None:
+    assert saga.cancel(data(state)) is None

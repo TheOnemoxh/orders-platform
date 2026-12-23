@@ -55,6 +55,7 @@ class OrderOut(BaseModel):
     payment_id: str | None
     shipment_id: str | None
     tracking_number: str | None
+    stuck_in: str | None = None
     created_at: datetime
     updated_at: datetime
     finished_at: datetime | None
@@ -73,3 +74,23 @@ class TimelineEntry(BaseModel):
 
 class OrderDetail(OrderOut):
     timeline: list[TimelineEntry]
+
+
+class CancelOrder(BaseModel):
+    reason: str | None = Field(default=None, max_length=200)
+
+
+class StuckSaga(BaseModel):
+    order_id: UUID
+    state: str
+    stuck_in: str | None
+    compensation_attempts: int
+    failure_reason: str | None
+    updated_at: datetime
+
+
+class PublicConfig(BaseModel):
+    step_timeout_seconds: float
+    retry_delays: list[float]
+    compensation_retry_seconds: list[float]
+    max_compensation_attempts: int

@@ -109,8 +109,12 @@ async def test_release_frees_stock_and_commit_ships_it(sessions) -> None:  # typ
     await run(sessions, handlers.commit, confirmed)
     await run(sessions, handlers.commit, confirmed)
     assert await stock(sessions, "DSK-STAND") == (11, 0)
-    await run(sessions, handlers.release, release_cmd(shipped))  # too late: stays committed
-    assert await stock(sessions, "DSK-STAND") == (11, 0)
+    # A confirmed order that gets cancelled: the shipped units come back, exactly once.
+    await run(sessions, handlers.release, release_cmd(shipped))
+    await run(sessions, handlers.release, release_cmd(shipped))
+    assert await stock(sessions, "DSK-STAND") == (15, 0)
+    await run(sessions, handlers.commit, confirmed)  # a late duplicate changes nothing
+    assert await stock(sessions, "DSK-STAND") == (15, 0)
 
 
 async def test_release_before_reserve_leaves_a_tombstone(sessions) -> None:  # type: ignore[no-untyped-def]

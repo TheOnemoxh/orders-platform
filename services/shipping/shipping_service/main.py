@@ -20,6 +20,7 @@ def build_runtime(settings: Settings | None = None) -> ServiceRuntime:
                 "shipping.schedule": partial(handlers.schedule, unsupported=settings.unsupported),
                 "shipping.cancel": handlers.cancel,
             },
+            prelude=handlers.simulate_latency,
         ),
     )
 

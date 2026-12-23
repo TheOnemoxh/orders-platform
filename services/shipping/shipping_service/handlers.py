@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from opkit.envelope import Envelope, Kind
 from opkit.outbox import add_to_outbox
+from opkit.service import ServiceRuntime
 from shipping_service.models import Status, chaos, shipments
 
 SOURCE = "shipping-service"
@@ -45,8 +46,6 @@ async def schedule(
     order_id = UUID(envelope.payload["order_id"])
     address: dict[str, Any] = envelope.payload["address"]
     settings = (await session.execute(select(chaos))).one()
-    if settings.latency_ms:
-        await asyncio.sleep(settings.latency_ms / 1000)
 
     existing = await _lock(session, order_id)
     if existing is not None:
@@ -143,3 +142,13 @@ async def cancel(session: AsyncSession, envelope: Envelope) -> None:
             )
         )
     await _reply(session, envelope, "shipping.cancelled", {"order_id": str(order_id)})
+
+
+async def simulate_latency(runtime: ServiceRuntime, envelope: Envelope) -> None:
+    """Chaos latency, applied before the handler's transaction opens (see Subscription)."""
+    if envelope.type != "shipping.schedule":
+        return
+    async with runtime.sessionmaker() as session:
+        latency_ms = await session.scalar(select(chaos.c.latency_ms))
+    if latency_ms:
+        await asyncio.sleep(latency_ms / 1000)

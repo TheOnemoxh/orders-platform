@@ -25,6 +25,8 @@ class Envelope(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     message_id: UUID = Field(default_factory=uuid4)
+    schema_version: int = 1
+    """Bumped on a breaking payload change, so consumers can tell old messages apart."""
     kind: Kind
     type: str = Field(pattern=r"^[a-z]+\.[a-z_]+$")
     correlation_id: UUID

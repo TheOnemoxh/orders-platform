@@ -181,7 +181,22 @@ async def release(session: AsyncSession, envelope: Envelope) -> None:
             .values(status=Status.RELEASED, updated_at=func.now())
         )
     elif existing.status == Status.COMMITTED:
-        log.warning("release_ignored_for_committed_reservation", order_id=str(order_id))
+        # A confirmed order that is being cancelled: the units come back to the shelf.
+        for item in sorted(existing.items, key=lambda i: str(i["sku"])):
+            await session.execute(
+                update(products)
+                .where(products.c.sku == item["sku"])
+                .values(
+                    stock_on_hand=products.c.stock_on_hand + int(item["quantity"]),
+                    version=products.c.version + 1,
+                    updated_at=func.now(),
+                )
+            )
+        await session.execute(
+            update(reservations)
+            .where(reservations.c.order_id == order_id)
+            .values(status=Status.RELEASED, reason="returned to stock", updated_at=func.now())
+        )
     await _reply(session, envelope, "inventory.released", {"order_id": str(order_id)})
 
 
