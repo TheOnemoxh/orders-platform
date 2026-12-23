@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, money, type Order, type Product } from "./api";
+import { api, money, type Order, type Product, type PublicConfig, type SagaEvent } from "./api";
 import { humanState } from "./describe";
 import { FaultPanel } from "./FaultPanel";
 import { MessageLog } from "./MessageLog";
@@ -21,7 +21,7 @@ function headline(order: Order): string {
     case "CANCELLED":
       return `Cancelled because ${order.failure_reason ?? "the saga was undone"}.`;
     case "REQUIRES_ATTENTION":
-      return `Stuck because ${order.failure_reason}. Someone needs to replay the dead letters.`;
+      return `Waiting for a person: ${order.failure_reason}. It resumes by itself when that service answers.`;
     default:
       return `In progress: ${humanState(order.saga_state)}…`;
   }
@@ -33,20 +33,38 @@ function duration(order: Order): string | null {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
+const CANCELLABLE = new Set(["RESERVING_INVENTORY", "CHARGING_PAYMENT", "SCHEDULING_SHIPMENT", "CONFIRMED"]);
+
+/** Apply a pushed event to an order we already have, without asking the server again. */
+function patch(order: Order, e: SagaEvent): Order {
+  return {
+    ...order,
+    status: e.order_status,
+    saga_state: e.saga_state,
+    tracking_number: e.tracking_number ?? order.tracking_number,
+    finished_at: e.finished_at,
+  };
+}
+
 export function App() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [selected, setSelected] = useState<Order | null>(null);
+  const [config, setConfig] = useState<PublicConfig | null>(null);
   const [live, setLive] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const selectedId = useRef<string | null>(null);
   const pending = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const known = useRef(new Set<string>());
 
   const refreshOrder = useCallback(async (id: string) => {
     const fresh = await api.order(id);
     setOrders((list) => {
       const others = list.filter((o) => o.id !== id);
-      return [fresh, ...others].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 15);
+      const next = [fresh, ...others].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 15);
+      known.current = new Set(next.map((o) => o.id));
+      return next;
     });
     if (selectedId.current === id) setSelected(fresh);
   }, []);
@@ -64,10 +82,12 @@ export function App() {
     Promise.all([api.orders(), api.products()])
       .then(([o, p]) => {
         setOrders(o);
+        known.current = new Set(o.map((order) => order.id));
         setProducts(p);
         if (o[0]) select(o[0]);
       })
       .catch(() => setLoadError("The order service is not answering. Is the stack running?"));
+    api.config().then(setConfig).catch(() => setConfig(null));
   }, [select]);
 
   useEffect(() => {
@@ -75,15 +95,28 @@ export function App() {
     source.onopen = () => setLive(true);
     source.onerror = () => setLive(false);
     source.addEventListener("saga", (e) => {
-      const { order_id } = JSON.parse((e as MessageEvent).data) as { order_id: string };
-      // Several log lines arrive per step; fetch each order at most every 150 ms.
-      if (pending.current.has(order_id)) return;
+      const event = JSON.parse((e as MessageEvent).data) as SagaEvent;
+      const id = event.order_id;
+      // The event carries the order's new state: update the list in place. Only the order
+      // on screen (its timeline) and a brand-new order are fetched, at most every 150 ms.
+      setOrders((list) => list.map((o) => (o.id === id ? patch(o, event) : o)));
+      const needsFetch = id === selectedId.current || !known.current.has(id);
+      const stockMoved = event.kind === "reply" && event.name.startsWith("inventory.");
+      if (stockMoved && !pending.current.has("products")) {
+        pending.current.set(
+          "products",
+          setTimeout(() => {
+            pending.current.delete("products");
+            void api.products().then(setProducts);
+          }, 300),
+        );
+      }
+      if (!needsFetch || pending.current.has(id)) return;
       pending.current.set(
-        order_id,
+        id,
         setTimeout(() => {
-          pending.current.delete(order_id);
-          void refreshOrder(order_id);
-          void api.products().then(setProducts);
+          pending.current.delete(id);
+          void refreshOrder(id);
         }, 150),
       );
     });
@@ -119,7 +152,8 @@ export function App() {
       <main className="layout">
         <aside className="controls">
           <NewOrderForm products={products} onPlaced={select} />
-          <FaultPanel />
+          <FaultPanel config={config} />
+          <HowItWorks config={config} />
         </aside>
 
         <section className="stage" aria-live="polite">
@@ -139,6 +173,26 @@ export function App() {
                   {duration(selected) && `, settled in ${duration(selected)}`}
                 </p>
               </div>
+              {CANCELLABLE.has(selected.saga_state) && (
+                <button
+                  type="button"
+                  className="secondary cancel-order"
+                  onClick={() => {
+                    setActionError(null);
+                    api
+                      .cancelOrder(selected.id)
+                      .then((o) => void refreshOrder(o.id))
+                      .catch((err: Error) => setActionError(`Not cancelled. ${err.message}`));
+                  }}
+                >
+                  {selected.status === "CONFIRMED" ? "Cancel and refund this order" : "Cancel this order"}
+                </button>
+              )}
+              {actionError && (
+                <p className="note note-error" role="alert">
+                  {actionError}
+                </p>
+              )}
               <TrackMap order={selected} />
               <h3 className="log-title">Messages, in the order the orchestrator saw them</h3>
               <MessageLog timeline={selected.timeline ?? []} />
@@ -175,5 +229,27 @@ export function App() {
         </aside>
       </main>
     </div>
+  );
+}
+
+function HowItWorks({ config }: { config: PublicConfig | null }) {
+  const timeout = config ? `${config.step_timeout_seconds} s` : "a few seconds";
+  return (
+    <details className="panel how">
+      <summary>How it works</summary>
+      <p>
+        Your order is a <strong>saga</strong>: the order service asks inventory, payments and
+        shipping to do their part, one message at a time over RabbitMQ, and remembers every answer.
+      </p>
+      <p>
+        If a step fails or a service stays quiet for {timeout}, it undoes what was done in reverse
+        order: cancel the booking, refund the card, put the stock back. Every service writes its
+        change and its message in one database transaction (an <strong>outbox</strong>), and
+        ignores a message it has already handled, so nothing is lost or done twice.
+      </p>
+      <p>
+        Orders and fault switches on this public demo are reset regularly.
+      </p>
+    </details>
   );
 }

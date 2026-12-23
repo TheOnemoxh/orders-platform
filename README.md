@@ -1,5 +1,13 @@
 # Orders Platform
 
+[![CI](https://github.com/TheOnemoxh/orders-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/TheOnemoxh/orders-platform/actions/workflows/ci.yml)
+![Coverage 90%+ enforced](https://img.shields.io/badge/coverage-%E2%89%A590%25%20enforced-2ea44f)
+![Python 3.13](https://img.shields.io/badge/python-3.13-3776AB)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+**Live demo: [157-137-213-33.sslip.io](https://157-137-213-33.sslip.io)** (place orders,
+break services, watch the saga undo its work; data and fault switches reset regularly).
+
 An event-driven order processing backend built as five Python microservices that agree on
 every order through a **saga** over RabbitMQ. When a step fails halfway, the platform undoes
 the work already done, without losing or duplicating messages, money or stock.
@@ -19,9 +27,11 @@ same order instead of charging twice.*
 | Brokers deliver *at least once*, so messages arrive twice | **Inbox table** claimed in the same transaction as the effect: exactly-once *effect* |
 | Clients retry `POST` requests on timeouts | **`Idempotency-Key`** header, safe even for concurrent retries |
 | A multi-service transaction fails in the middle | **Orchestrated saga** with compensations, written as a pure state machine |
-| A participant never answers | **Per-step deadlines**; a sweeper compensates, and re-sends compensations until they succeed |
+| A participant never answers | **Per-step deadlines**; a sweeper compensates, and re-sends compensations with exponential back-off |
+| A compensation still cannot finish | The saga parks in `REQUIRES_ATTENTION`, remembers the step, **resumes by itself** when the late reply comes, and has an admin `resume` route |
 | A late reply arrives after the saga gave up | **Tombstones**: refunding a never-charged payment voids it, so the late charge is declined |
-| Transient failures vs poison messages | **Retry queues per attempt** (0.5 s, 2 s, 5 s, 15 s), then a **dead-letter queue** with a replay CLI |
+| Transient failures vs poison messages | **Retry queues per delay** (0.5, 1, 2, 4 s), then a **dead-letter queue** with a replay CLI; messages that break their **typed contract** skip the retries |
+| A customer changes their mind | `POST /orders/{id}/cancel`, even after confirmation: the same compensations run (cancel shipment, refund, restock) |
 | Two customers buy the last unit | **Optimistic locking** on stock, plus a `CHECK` constraint so the database itself refuses to oversell |
 | "Where did this order get stuck?" | **OpenTelemetry** traces that follow one order across all five services, Prometheus metrics, Grafana |
 
@@ -55,7 +65,23 @@ flowchart LR
 
 Each service owns its database (one Postgres instance with five databases locally; nothing
 in the code assumes they share a server) and talks to the others only through messages.
-Commands are routed as `cmd.<service>.<action>`, events as `evt.<service>.<fact>`.
+Commands are routed as `cmd.<service>.<action>`, events as `evt.<service>.<fact>`. Every
+payload has a Pydantic contract in [`opkit/contracts.py`](libs/opkit/opkit/contracts.py),
+checked before any handler runs and published as [AsyncAPI](docs/asyncapi.json).
+
+How a message moves through RabbitMQ, including its retries:
+
+```mermaid
+flowchart LR
+    pub[publisher<br/>outbox relay] -->|"cmd.payment.charge"| ex{{platform<br/>topic exchange}}
+    ex --> q[payment-service<br/>quorum queue]
+    q --> h[handler]
+    h -->|"transient error"| rx{{platform.retry}}
+    rx --> r1["payment-service.retry.500ms"] & r2["...retry.1000ms"] & r3["...retry.4000ms"]
+    r1 & r2 & r3 -->|"TTL expires"| q
+    h -->|"retries exhausted,<br/>or contract broken"| dlx{{platform.dlx}} --> dlq[payment-service.dlq]
+    dlq -.->|"make replay-dlq"| q
+```
 
 ### The saga
 
@@ -82,6 +108,8 @@ stateDiagram-v2
     REFUNDING_PAYMENT --> RELEASING_INVENTORY: refunded
     RELEASING_INVENTORY --> CANCELLED: released
     REFUNDING_PAYMENT --> REQUIRES_ATTENTION: retries exhausted
+    REQUIRES_ATTENTION --> REFUNDING_PAYMENT: late reply or operator resume
+    CONFIRMED --> CANCELLING_SHIPMENT: customer cancels
     CONFIRMED --> [*]
     CANCELLED --> [*]
 ```
@@ -140,6 +168,7 @@ make up            # builds and starts everything, waits until healthy
 |---|---|
 | Dashboard (place orders, inject faults) | http://localhost:8080 |
 | Order API docs (OpenAPI) | http://localhost:8001/docs |
+| Message contracts (AsyncAPI) | [docs/asyncapi.json](docs/asyncapi.json) |
 | Jaeger (traces) | http://localhost:16686 |
 | Grafana (metrics, no login) | http://localhost:3000 |
 | RabbitMQ management (`orders` / `orders`) | http://localhost:15672 |
@@ -167,21 +196,23 @@ containing `+decline` gets the card declined, the country `AQ` has no carrier, a
 
 ```bash
 make lint   # ruff + strict mypy
-make test   # 89 unit and integration tests (Testcontainers starts Postgres and RabbitMQ)
+make test   # 127 unit, contract and integration tests (Testcontainers starts Postgres and RabbitMQ)
 make e2e    # 5 end-to-end and chaos tests against the running compose stack
 ```
 
 | Layer | What it covers |
 |---|---|
-| Unit | Every saga transition, stale replies, timeouts and escalation; envelope contract; decline rules |
+| Unit | Every saga transition, stale replies, timeouts, back-off, escalation, resume and cancel; decline rules |
+| Contract | Every message the orchestrator can send, and golden replies from each participant, against the shared contracts; the AsyncAPI file must match them |
 | Integration (real Postgres) | Outbox atomicity, two relays never publishing the same row, inbox dedupe, concurrent migrations, idempotent API under 8 concurrent retries, 20 buyers racing for 3 GPUs |
 | Integration (real RabbitMQ) | Routing, retry with backoff, dead-lettering, DLQ replay, poison messages |
-| In-process platform | All five services running against a real broker: every saga path, and a payment timeout whose late charge must be declined |
+| In-process platform | All five services running against a real broker: every saga path, a payment timeout whose late charge must be declined, and a payment service that stays down past every retry and whose late answer resumes the stuck saga |
 | End-to-end + chaos | Random processor failures, payment service stopped mid-saga, orchestrator `SIGKILL`ed mid-saga. Each test checks **invariants across services**: a confirmed order has exactly one charge, a booked shipment and committed stock; a cancelled one has no charge left and no reserved stock |
 | Kubernetes | Manifests validated with kubeconform; CI deploys them to a kind cluster and pushes an order through |
 
-Coverage is 94%, enforced at 90% in CI. The dashboard has its own type check, unit tests
-(Vitest) and build.
+Coverage is enforced at 90% in CI. The dashboard has its own type check, unit and component
+tests (Vitest + Testing Library) and build. CI also audits the locked Python and npm
+dependencies for known vulnerabilities, and Dependabot proposes updates weekly.
 
 ## Observability
 
@@ -191,7 +222,11 @@ shows the whole saga: the HTTP request, every SQL statement, every hop through R
 ![One order traced across all five services in Jaeger](docs/img/jaeger.png)
 
 Grafana is provisioned with a dashboard for saga outcomes and duration, message outcomes
-(ok, retry, duplicate, dead-lettered), step timeouts, outbox lag and queue depth.
+(ok, retry, duplicate, dead-lettered), step timeouts, outbox lag and queue depth. Prometheus
+has [alert rules](docker/prometheus/alerts.yml) for sagas waiting on a person, dead letters,
+outbox backlog, timeouts and services down, each linked to the [runbook](docs/runbook.md).
+Logs are one JSON line per event (libraries included), carrying the order id and the
+`trace_id`, so a log line leads straight to its trace.
 
 ![Grafana dashboard during a load test with 15% injected payment failures](docs/img/grafana.png)
 
@@ -209,7 +244,7 @@ results and analysis: [docs/load-test.md](docs/load-test.md).
 liveness, readiness that checks the database and broker), resource requests, non-root
 read-only containers, a HorizontalPodAutoscaler for the orchestrator, a PodDisruptionBudget
 and NetworkPolicies that keep Postgres and RabbitMQ reachable only from the services; a
-`dev` overlay for kind with Jaeger; and a `prod` overlay with GHCR images, more replicas and a
+`dev` overlay for kind with Jaeger; and a `prod` overlay shaped for GHCR images (not published yet), more replicas and a
 TLS ingress.
 
 ```bash
@@ -229,9 +264,13 @@ deploy/k8s/smoke-test.sh      # builds, loads, deploys, and confirms one order
 - **Polling outbox over CDC.** Debezium reading the Postgres WAL would cut latency and
   load, but needs Kafka Connect. A relay with `SKIP LOCKED`, woken right after each commit,
   delivers in milliseconds with no extra infrastructure.
-- **Compensations must not fail.** They are idempotent per order, re-sent on timeout,
-  and after five attempts the order moves to `REQUIRES_ATTENTION` and alerts an operator
-  instead of retrying forever.
+- **Compensations must not fail.** They are idempotent per order and re-sent on timeout
+  with back-off (30 s, 2 min, 10 min, 1 h). After five attempts the order moves to
+  `REQUIRES_ATTENTION` and alerts an operator instead of retrying forever, but it is not a
+  dead end: the late reply resumes it, or an operator does (see the [runbook](docs/runbook.md)).
+- **Optimistic locking on stock** (a version compare-and-swap with retries) rather than a
+  single conditional `UPDATE`: deliberately, to show the pattern; the `CHECK` constraint is
+  the real guarantee.
 - **Plain SQL migrations** with an advisory lock, so replicas can start at the same time.
 
 ## Repository layout
@@ -247,15 +286,20 @@ dashboard/             React + TypeScript live view, served by nginx
 deploy/k8s/            Kustomize base and overlays, kind smoke test
 tests/                 in-process integration and end-to-end chaos tests
 loadtest/              Locust scenario
-docs/                  load test results and images
+docs/                  configuration, runbook, AsyncAPI, load test results, images
 ```
 
 ## What I would add next
 
-- Contract tests for message schemas (e.g. JSON Schema per message type, checked in CI).
+- Customer authentication (OIDC/JWT) so customers only see and cancel their own orders;
+  today only operator routes are protected (`X-Admin-Key`).
 - PgBouncer in front of Postgres, as the load test suggests.
 - An outbox based on logical replication to drop the polling.
-- Authentication on the API and the admin (chaos) endpoints.
+- Signed multi-arch images published to GHCR, so the `prod` overlay and the demo pull
+  instead of building.
+
+See also [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md) and
+[docs/configuration.md](docs/configuration.md).
 
 ## License
 

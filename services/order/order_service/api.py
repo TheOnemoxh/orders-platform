@@ -279,7 +279,7 @@ async def cancel_order(
     order_id: uuid.UUID, request: Request, session: Session, body: CancelOrder | None = None
 ) -> OrderOut:
     """Cancel an order. A confirmed order is undone too: shipment, charge and stock."""
-    reason = (body.reason if body else None) or "cancelled by the customer"
+    reason = (body.reason if body else None) or "the customer cancelled it"
     return await _operator_action(request, session, order_id, "cancel", reason)
 
 

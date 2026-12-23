@@ -1,0 +1,97 @@
+# Rendered at start-up by the nginx image (envsubst): ${UPSTREAM_SUFFIX} is empty under
+# Docker Compose and the namespace's DNS suffix in Kubernetes; ${NGINX_LOCAL_RESOLVERS}
+# is the container's DNS server. Upstreams are looked up again every 10 s, so a service
+# that is recreated with a new IP keeps working without restarting the dashboard.
+
+# Behind Caddy (the public demo) or an ingress, rate limits must use the visitor's IP.
+set_real_ip_from 10.0.0.0/8;
+set_real_ip_from 172.16.0.0/12;
+set_real_ip_from 192.168.0.0/16;
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+
+# Writes (placing or cancelling orders, fault switches) are the expensive part.
+map $request_method $write_limit_key {
+    default "";
+    POST    $binary_remote_addr;
+    PUT     $binary_remote_addr;
+}
+limit_req_zone $write_limit_key zone=writes:10m rate=60r/m;
+limit_req_zone $binary_remote_addr zone=reads:10m rate=20r/s;
+limit_conn_zone $binary_remote_addr zone=live:10m;
+limit_req_status 429;
+limit_conn_status 429;
+
+server {
+    listen 8080;
+    root /usr/share/nginx/html;
+    server_tokens off;
+    client_max_body_size 16k;
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;
+    include /etc/nginx/snippets/security-headers.conf;
+
+    set $order        order${UPSTREAM_SUFFIX}:8000;
+    set $inventory    inventory${UPSTREAM_SUFFIX}:8000;
+    set $notification notification${UPSTREAM_SUFFIX}:8000;
+
+    # Only the routes the dashboard uses are published. Admin routes, /docs, /metrics
+    # and health checks stay inside the platform.
+    location = /api/orders/orders/events {
+        limit_except GET { deny all; }
+        limit_conn live 3;  # a few tabs per visitor
+        proxy_pass http://$order/orders/events$is_args$args;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;  # Server-Sent Events must not be buffered
+        proxy_read_timeout 1h;
+    }
+    location = /api/orders/orders {
+        limit_except GET POST { deny all; }
+        limit_req zone=reads burst=60 nodelay;
+        limit_req zone=writes burst=20 nodelay;
+        proxy_pass http://$order/orders$is_args$args;
+    }
+    location ~ "^/api/orders/orders/([0-9a-f-]{36})$" {
+        limit_except GET { deny all; }
+        limit_req zone=reads burst=60 nodelay;
+        proxy_pass http://$order/orders/$1;
+    }
+    location ~ "^/api/orders/orders/([0-9a-f-]{36})/cancel$" {
+        limit_except POST { deny all; }
+        limit_req zone=writes burst=20 nodelay;
+        proxy_pass http://$order/orders/$1/cancel;
+    }
+    location = /api/orders/config {
+        limit_except GET { deny all; }
+        proxy_pass http://$order/config;
+    }
+    location ~ ^/api/inventory/products(/[A-Z0-9-]+)?$ {
+        limit_except GET { deny all; }
+        limit_req zone=reads burst=60 nodelay;
+        proxy_pass http://$inventory/products$1;
+    }
+    # The fault switches are the point of the demo, so they stay public: bounded by the
+    # services (latency <= 15 s), rate-limited here and reset by the demo's janitor.
+    location ~ ^/api/(payment|shipping)/admin/chaos$ {
+        limit_except GET PUT { deny all; }
+        limit_req zone=reads burst=60 nodelay;
+        limit_req zone=writes burst=20 nodelay;
+        proxy_pass http://$1${UPSTREAM_SUFFIX}:8000/admin/chaos;
+    }
+    location = /api/notification/notifications {
+        limit_except GET { deny all; }
+        limit_req zone=reads burst=60 nodelay;
+        proxy_pass http://$notification/notifications$is_args$args;
+    }
+    location /api/ {
+        return 404;
+    }
+
+    location /assets/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+    location / {
+        try_files $uri /index.html;
+    }
+}

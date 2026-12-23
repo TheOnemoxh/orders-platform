@@ -20,6 +20,8 @@ ENV PATH=/app/.venv/bin:$PATH \
     APP_MODULE=${SERVICE}_service.main:app
 USER 10001
 EXPOSE 8000
-HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
-  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+# Ready means database, broker and consumer are all fine (not just "the process is up").
+# python -S skips site-packages, so the probe starts in a fraction of the time and memory.
+HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
+  CMD ["python", "-S", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
 CMD ["sh", "-c", "exec uvicorn \"$APP_MODULE\" --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log"]

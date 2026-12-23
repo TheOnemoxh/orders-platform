@@ -5,15 +5,39 @@
 
 ``POST /orders`` returns as soon as the saga starts, so the interesting numbers are the
 request latency here *and* the saga duration histogram in Grafana.
+
+Before the run the catalogue is restocked (``INVENTORY_URL``, default
+http://localhost:8002, with ``ADMIN_API_KEY`` if set), so the test measures the saga and
+not a warehouse that ran empty after 20 seconds.
 """
 
+import json
+import os
 import random
+import urllib.request
 import uuid
+from typing import Any
 
-from locust import FastHttpUser, between, task
+from locust import FastHttpUser, between, events, task
 
 PRODUCTS = ["KB-MECH-01", "MS-ERGO-02", "CAM-HD-01", "HD-NC-700", "MN-27-4K"]
 HOME = {"line1": "Cra 7 # 72-41", "city": "Bogota", "country": "CO"}
+
+
+@events.test_start.add_listener
+def restock(**_: Any) -> None:
+    base = os.environ.get("INVENTORY_URL", "http://localhost:8002")
+    headers = {"Content-Type": "application/json"}
+    if key := os.environ.get("ADMIN_API_KEY"):
+        headers["X-Admin-Key"] = key
+    for sku in PRODUCTS:
+        request = urllib.request.Request(  # noqa: S310 - fixed http(s) URL from the operator
+            f"{base}/products/{sku}/stock",
+            data=json.dumps({"stock_on_hand": 1_000_000}).encode(),
+            headers=headers,
+            method="PUT",
+        )
+        urllib.request.urlopen(request, timeout=10).close()  # noqa: S310
 
 
 class Customer(FastHttpUser):

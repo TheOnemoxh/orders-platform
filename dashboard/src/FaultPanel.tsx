@@ -1,34 +1,52 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type PaymentFaults, type ShippingFaults } from "./api";
+import { api, type PaymentFaults, type PublicConfig, type ShippingFaults } from "./api";
 
 const CLEAR_PAYMENT: PaymentFaults = { failure_rate: 0, latency_ms: 0, decline_all: false };
 const CLEAR_SHIPPING: ShippingFaults = { latency_ms: 0, fail_all: false };
+const MAX_LATENCY_MS = 15_000; // the services refuse more (MAX_LATENCY_MS in their api.py)
 
-export function FaultPanel() {
+const seconds = (s: number) => `${Number.isInteger(s) ? s : s.toFixed(1)} s`;
+
+export function FaultPanel({ config }: { config: PublicConfig | null }) {
   const [payment, setPayment] = useState<PaymentFaults>(CLEAR_PAYMENT);
   const [shipping, setShipping] = useState<ShippingFaults>(CLEAR_SHIPPING);
   const [error, setError] = useState<string | null>(null);
-  const loaded = useRef(false);
+  // Only what this visitor changed is saved: loading the current settings must never
+  // write them back over a change someone else made in the meantime.
+  const [edited, setEdited] = useState(0);
+  const latest = useRef({ payment, shipping });
+  latest.current = { payment, shipping };
 
   useEffect(() => {
     Promise.all([api.paymentFaults(), api.shippingFaults()])
       .then(([p, s]) => {
         setPayment(p);
         setShipping(s);
-        loaded.current = true;
       })
       .catch(() => setError("Fault settings could not be loaded."));
   }, []);
 
   useEffect(() => {
-    if (!loaded.current) return;
+    if (edited === 0) return;
     const t = setTimeout(() => {
-      Promise.all([api.setPaymentFaults(payment), api.setShippingFaults(shipping)])
+      const { payment: p, shipping: s } = latest.current;
+      Promise.all([api.setPaymentFaults(p), api.setShippingFaults(s)])
         .then(() => setError(null))
-        .catch(() => setError("Fault settings were not saved. Try again."));
+        .catch(() => setError("Fault settings were not saved. Try again in a moment."));
     }, 250);
     return () => clearTimeout(t);
-  }, [payment, shipping]);
+  }, [edited]);
+
+  const changePayment = (p: PaymentFaults) => {
+    setPayment(p);
+    setEdited((n) => n + 1);
+  };
+  const changeShipping = (s: ShippingFaults) => {
+    setShipping(s);
+    setEdited((n) => n + 1);
+  };
+  const timeout = config ? seconds(config.step_timeout_seconds) : "a few seconds";
+  const retries = config ? config.retry_delays.map(seconds).join(", ") : "a few seconds";
 
   const active =
     payment.failure_rate > 0 || payment.latency_ms > 0 || payment.decline_all || shipping.fail_all;
@@ -47,12 +65,12 @@ export function FaultPanel() {
         <input
           type="range"
           min={0}
-          max={15000}
+          max={MAX_LATENCY_MS}
           step={500}
           value={payment.latency_ms}
-          onChange={(e) => setPayment({ ...payment, latency_ms: Number(e.target.value) })}
+          onChange={(e) => changePayment({ ...payment, latency_ms: Number(e.target.value) })}
         />
-        <small>Orders stop waiting after 10 s and undo what was done.</small>
+        <small>Orders stop waiting after {timeout} and undo what was done.</small>
       </label>
 
       <label className="field">
@@ -65,16 +83,16 @@ export function FaultPanel() {
           max={1}
           step={0.1}
           value={payment.failure_rate}
-          onChange={(e) => setPayment({ ...payment, failure_rate: Number(e.target.value) })}
+          onChange={(e) => changePayment({ ...payment, failure_rate: Number(e.target.value) })}
         />
-        <small>Failures are retried after 0.5, 2, 5 and 15 s, then parked in a dead-letter queue.</small>
+        <small>Failures are retried after {retries}, then parked in a dead-letter queue.</small>
       </label>
 
       <label className="toggle">
         <input
           type="checkbox"
           checked={shipping.fail_all}
-          onChange={(e) => setShipping({ ...shipping, fail_all: e.target.checked })}
+          onChange={(e) => changeShipping({ ...shipping, fail_all: e.target.checked })}
         />
         <span>Every carrier is down</span>
       </label>
@@ -84,8 +102,8 @@ export function FaultPanel() {
           type="button"
           className="secondary"
           onClick={() => {
-            setPayment(CLEAR_PAYMENT);
-            setShipping(CLEAR_SHIPPING);
+            changePayment(CLEAR_PAYMENT);
+            changeShipping(CLEAR_SHIPPING);
           }}
         >
           Fix everything

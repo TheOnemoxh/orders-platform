@@ -24,7 +24,11 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: postgres, app.kubernetes.io/part-of: orders-platform}
     spec:
+      automountServiceAccountToken: false
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 70  # the image's postgres user
+        runAsGroup: 70
         fsGroup: 70
         seccompProfile: {type: RuntimeDefault}
       containers:
@@ -43,9 +47,17 @@ spec:
           readinessProbe:
             exec: {command: ["pg_isready", "-U", "orders"]}
             periodSeconds: 5
+          livenessProbe:
+            exec: {command: ["pg_isready", "-U", "orders"]}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 4
           resources:
             requests: {cpu: 250m, memory: 256Mi}
             limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: data, mountPath: /var/lib/postgresql/data}
             - {name: init, mountPath: /docker-entrypoint-initdb.d}

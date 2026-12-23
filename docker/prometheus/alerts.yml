@@ -1,0 +1,43 @@
+# Alerts for the incidents the design expects. They show in Prometheus (Alerts tab) and in
+# Grafana; wiring a receiver (Alertmanager, Grafana contact point) is per installation.
+groups:
+  - name: orders-platform
+    rules:
+      - alert: SagaNeedsAPerson
+        expr: increase(sagas_finished_total{outcome="requires_attention"}[5m]) > 0
+        labels: {severity: page}
+        annotations:
+          summary: An order saga gave up compensating and is waiting for an operator
+          runbook: docs/runbook.md#a-saga-is-in-requires_attention
+
+      - alert: DeadLetters
+        expr: sum by (queue) (rabbitmq_queue_messages{queue=~".*\\.dlq"}) > 0
+        for: 1m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $labels.queue }} holds messages that failed every retry"
+          runbook: docs/runbook.md#messages-in-a-dead-letter-queue
+
+      - alert: OutboxBacklog
+        expr: max by (service) (outbox_pending) > 100
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.service }} is not getting its messages out to RabbitMQ"
+          runbook: docs/runbook.md#the-outbox-is-growing
+
+      - alert: StepTimeouts
+        expr: sum(rate(saga_timeouts_total[5m])) > 0.1
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: Saga steps keep timing out; a participant is slow or down
+          runbook: docs/runbook.md#steps-keep-timing-out
+
+      - alert: ServiceDown
+        expr: up{job="services"} == 0
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.service }} is not answering /metrics"
+          runbook: docs/runbook.md#a-service-is-down

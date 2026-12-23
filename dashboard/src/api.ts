@@ -14,7 +14,7 @@ export type OrderStatus = "PENDING" | "CONFIRMED" | "CANCELLED" | "REQUIRES_ATTE
 export interface TimelineEntry {
   id: number;
   at: string;
-  kind: "state" | "command" | "reply" | "event" | "timeout" | "ignored";
+  kind: "state" | "command" | "reply" | "event" | "timeout" | "ignored" | "manual";
   name: string;
   state: SagaState;
   detail: Record<string, unknown>;
@@ -31,6 +31,7 @@ export interface Order {
   items: { sku: string; quantity: number; unit_price_cents: number | null }[];
   shipping_address: { line1: string; city: string; country: string };
   tracking_number: string | null;
+  stuck_in?: string | null;
   created_at: string;
   finished_at: string | null;
   timeline?: TimelineEntry[];
@@ -43,6 +44,22 @@ export interface Product {
   stock_on_hand: number;
   reserved: number;
   available: number;
+}
+
+/** One saga log entry pushed by the server, with the order's state at that moment. */
+export interface SagaEvent extends TimelineEntry {
+  order_id: string;
+  order_status: OrderStatus;
+  saga_state: SagaState;
+  tracking_number: string | null;
+  finished_at: string | null;
+}
+
+export interface PublicConfig {
+  step_timeout_seconds: number;
+  retry_delays: number[];
+  compensation_retry_seconds: number[];
+  max_compensation_attempts: number;
 }
 
 export interface PaymentFaults {
@@ -79,11 +96,9 @@ export const api = {
   orders: () => call<Order[]>("/orders/orders?limit=15").then((r) => r.data),
   order: (id: string) => call<Order>(`/orders/orders/${id}`).then((r) => r.data),
   products: () => call<Product[]>("/inventory/products").then((r) => r.data),
-  restock: (sku: string, stock_on_hand: number) =>
-    call<Product>(`/inventory/products/${sku}/stock`, {
-      method: "PUT",
-      body: JSON.stringify({ stock_on_hand }),
-    }).then((r) => r.data),
+  config: () => call<PublicConfig>("/orders/config").then((r) => r.data),
+  cancelOrder: (id: string) =>
+    call<Order>(`/orders/orders/${id}/cancel`, { method: "POST", body: "{}" }).then((r) => r.data),
   placeOrder: async (body: NewOrder, idempotencyKey: string) => {
     const { data, response } = await call<Order>("/orders/orders", {
       method: "POST",

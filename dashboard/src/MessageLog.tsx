@@ -8,6 +8,7 @@ const KIND_LABEL: Record<TimelineEntry["kind"], string> = {
   event: "published",
   timeout: "timeout",
   ignored: "ignored",
+  manual: "by hand",
 };
 
 export function MessageLog({ timeline }: { timeline: TimelineEntry[] }) {

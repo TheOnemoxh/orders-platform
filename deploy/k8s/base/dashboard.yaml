@@ -21,6 +21,10 @@ spec:
           image: orders-platform/dashboard
           ports:
             - {name: http, containerPort: 8080}
+          env:
+            # nginx looks upstreams up itself (and again every 10 s), and its resolver
+            # ignores search domains: give it fully qualified service names.
+            - {name: UPSTREAM_SUFFIX, value: .orders-platform.svc.cluster.local}
           readinessProbe:
             httpGet: {path: /, port: http}
           resources:

@@ -2,7 +2,12 @@ name: CI
 
 on:
   push:
+  pull_request:
   workflow_dispatch:
+
+# The token only needs to read the code; no job writes to the repository.
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -69,6 +74,20 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  # Known vulnerabilities in the locked dependencies (Python and dashboard).
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: pip-audit (uv.lock)
+        run: |
+          uv export --all-packages --frozen --no-hashes --no-emit-workspace -o /tmp/requirements.txt
+          uvx pip-audit --strict --disable-pip --no-deps -r /tmp/requirements.txt
+      - name: npm audit (dashboard)
+        working-directory: dashboard
+        run: npm audit --audit-level=high --package-lock-only
 
   kubernetes:
     runs-on: ubuntu-latest

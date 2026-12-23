@@ -9,9 +9,10 @@ x-service: &service
     postgres: { condition: service_healthy }
     rabbitmq: { condition: service_healthy }
   environment: &service-env
-    RABBITMQ_URL: amqp://orders:orders@rabbitmq:5672/
+    RABBITMQ_URL: amqp://orders:${RABBITMQ_PASSWORD:-orders}@rabbitmq:5672/
     OTLP_ENDPOINT: http://jaeger:4318
     LOG_LEVEL: INFO
+    ADMIN_API_KEY: ${ADMIN_API_KEY:-}  # empty: admin routes open (local only)
 
 services:
   postgres:
@@ -20,7 +21,8 @@ services:
     command: ["postgres", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: orders
-      POSTGRES_PASSWORD: orders
+      # Local defaults; the public demo generates random ones (see .env.example).
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orders}
       POSTGRES_DB: postgres
     volumes:
       - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
@@ -35,7 +37,7 @@ services:
     image: rabbitmq:3.13-management-alpine
     environment:
       RABBITMQ_DEFAULT_USER: orders
-      RABBITMQ_DEFAULT_PASS: orders
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-orders}
     ports: ["5672:5672", "15672:15672"]
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
@@ -48,7 +50,7 @@ services:
     image: orders-platform/order-service:dev
     environment:
       <<: *service-env
-      DATABASE_URL: postgresql+asyncpg://orders:orders@postgres:5432/orders
+      DATABASE_URL: postgresql+asyncpg://orders:${POSTGRES_PASSWORD:-orders}@postgres:5432/orders
       STEP_TIMEOUT_SECONDS: "10"
     ports: ["8001:8000"]
 
@@ -58,7 +60,7 @@ services:
     image: orders-platform/inventory-service:dev
     environment:
       <<: *service-env
-      DATABASE_URL: postgresql+asyncpg://orders:orders@postgres:5432/inventory
+      DATABASE_URL: postgresql+asyncpg://orders:${POSTGRES_PASSWORD:-orders}@postgres:5432/inventory
     ports: ["8002:8000"]
 
   payment:
@@ -67,7 +69,7 @@ services:
     image: orders-platform/payment-service:dev
     environment:
       <<: *service-env
-      DATABASE_URL: postgresql+asyncpg://orders:orders@postgres:5432/payments
+      DATABASE_URL: postgresql+asyncpg://orders:${POSTGRES_PASSWORD:-orders}@postgres:5432/payments
     ports: ["8003:8000"]
 
   shipping:
@@ -76,7 +78,7 @@ services:
     image: orders-platform/shipping-service:dev
     environment:
       <<: *service-env
-      DATABASE_URL: postgresql+asyncpg://orders:orders@postgres:5432/shipping
+      DATABASE_URL: postgresql+asyncpg://orders:${POSTGRES_PASSWORD:-orders}@postgres:5432/shipping
     ports: ["8004:8000"]
 
   notification:
@@ -85,7 +87,7 @@ services:
     image: orders-platform/notification-service:dev
     environment:
       <<: *service-env
-      DATABASE_URL: postgresql+asyncpg://orders:orders@postgres:5432/notifications
+      DATABASE_URL: postgresql+asyncpg://orders:${POSTGRES_PASSWORD:-orders}@postgres:5432/notifications
     ports: ["8005:8000"]
 
   dashboard:
@@ -108,6 +110,7 @@ services:
     image: prom/prometheus:v3.4.1
     volumes:
       - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./docker/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
     ports: ["9090:9090"]
 
   grafana:
@@ -115,7 +118,8 @@ services:
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/orders-platform.json
     volumes:
       - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro

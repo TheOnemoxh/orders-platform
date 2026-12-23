@@ -3,11 +3,28 @@
 # (Ubuntu 24.04, VM.Standard.A1.Flex, Always Free). It prepares Docker and opens the
 # web ports; the code itself arrives through the GitHub Actions deploy workflow.
 package_update: true
-packages: [ca-certificates, curl, rsync, iptables-persistent]
+package_upgrade: true
+packages: [ca-certificates, curl, rsync, iptables-persistent, unattended-upgrades]
+write_files:
+  # SSH keys only (the deploy key); no passwords, no root login.
+  - path: /etc/ssh/sshd_config.d/10-hardening.conf
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
 runcmd:
-  - curl -fsSL https://get.docker.com | sh
+  # Docker from its signed apt repository (not a piped install script).
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  - chmod a+r /etc/apt/keyrings/docker.asc
+  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+  - apt-get update
+  - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
   - usermod -aG docker ubuntu
   - systemctl enable --now docker
+  - systemctl restart ssh
+  # Security updates install themselves.
+  - dpkg-reconfigure -f noninteractive unattended-upgrades
   # Oracle's Ubuntu images only allow SSH in iptables: open HTTP and HTTPS too.
   - iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
   - iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT

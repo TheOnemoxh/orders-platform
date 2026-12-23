@@ -309,7 +309,7 @@ def resume(d: SagaData) -> Step | None:
     )
 
 
-def cancel(d: SagaData, reason: str = "cancelled by the customer") -> Step | None:
+def cancel(d: SagaData, reason: str = "the customer cancelled it") -> Step | None:
     """Customer action: undo the order. ``None`` if it is already being undone or done."""
     s = SagaState
     match d.state:

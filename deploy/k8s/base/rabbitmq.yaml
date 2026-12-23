@@ -16,7 +16,12 @@ spec:
         prometheus.io/port: "15692"
         prometheus.io/path: /metrics/per-object
     spec:
+      automountServiceAccountToken: false
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 100  # the image's rabbitmq user
+        runAsGroup: 101
+        fsGroup: 101
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: rabbitmq
@@ -34,9 +39,18 @@ spec:
             exec: {command: ["rabbitmq-diagnostics", "-q", "ping"]}
             periodSeconds: 10
             timeoutSeconds: 8
+          livenessProbe:
+            exec: {command: ["rabbitmq-diagnostics", "-q", "status"]}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 15
+            failureThreshold: 4
           resources:
             requests: {cpu: 250m, memory: 256Mi}
             limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: data, mountPath: /var/lib/rabbitmq}
   volumeClaimTemplates:

@@ -1,10 +1,15 @@
 name: Deploy demo
 
 # Ships the current commit to the Oracle Cloud VM described in deploy/oracle/README.md.
-# Needs the repository secret DEMO_SSH_KEY (private key for the VM's "ubuntu" user).
-# The VM's public IP is not secret, so it lives here.
+# Started by hand, and it refuses a commit whose CI run did not pass. Needs the repository
+# secret DEMO_SSH_KEY (private key for the VM's "ubuntu" user). The VM's public IP and its
+# SSH host key are not secret, so they live in the repository.
 on:
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read  # to check the commit's CI run
 
 concurrency: deploy-demo
 
@@ -16,6 +21,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Require a green CI run for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push" \
+            --jq '.workflow_runs[0].conclusion // "missing"')
+          echo "CI for $GITHUB_SHA: $conclusion"
+          [ "$conclusion" = success ]
+
       - name: Configure SSH
         env:
           SSH_KEY: ${{ secrets.DEMO_SSH_KEY }}
@@ -23,7 +37,15 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -t ed25519 "$HOST" >> ~/.ssh/known_hosts
+          if [ -s deploy/oracle/known_hosts ]; then
+            # Pinned host key: a machine answering on that IP with any other key is refused.
+            cp deploy/oracle/known_hosts ~/.ssh/known_hosts
+          else
+            ssh-keyscan -t ed25519 "$HOST" > ~/.ssh/known_hosts
+            echo "::warning::No pinned host key yet; trusting this one. Commit it to deploy/oracle/known_hosts:"
+            cat ~/.ssh/known_hosts
+          fi
+          printf 'Host %s\n  StrictHostKeyChecking yes\n' "$HOST" > ~/.ssh/config
           echo "DOMAIN=$(echo "$HOST" | tr . -).sslip.io" >> "$GITHUB_ENV"
 
       - name: Wait for the VM to finish its first boot
@@ -33,7 +55,16 @@ jobs:
         run: |
           rsync -az --delete \
             --exclude .git --exclude .venv --exclude node_modules --exclude dashboard/dist \
+            --exclude /.env \
             ./ "ubuntu@$HOST:/opt/orders-platform/"
+
+      - name: Create the demo's admin secrets (once)
+        run: |
+          # Added to .env only when missing, so existing values are never replaced.
+          ssh "ubuntu@$HOST" 'cd /opt/orders-platform && umask 077 && touch .env &&
+            for name in GRAFANA_ADMIN_PASSWORD ADMIN_API_KEY; do
+              grep -q "^$name=" .env || echo "$name=$(openssl rand -hex 32)" >> .env
+            done'
 
       - name: Build and start
         run: |
@@ -48,10 +79,16 @@ jobs:
       - name: Smoke test over HTTPS
         run: |
           for i in $(seq 1 30); do
-            curl -fsS "https://$DOMAIN/api/orders/readyz" && exit 0
+            curl -fsS "https://$DOMAIN/api/orders/config" && break
+            [ "$i" = 30 ] && exit 1
             sleep 5
           done
-          exit 1
+          # Internal routes must not be reachable from the internet.
+          for path in api/orders/readyz api/orders/metrics api/orders/docs api/orders/admin/sagas; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://$DOMAIN/$path")
+            echo "/$path -> $code"
+            [ "$code" = 404 ] || exit 1
+          done
 
       - name: Summary
         run: echo "Demo is live at https://$DOMAIN" >> "$GITHUB_STEP_SUMMARY"

@@ -1,4 +1,4 @@
-# Production-shaped overlay: images from GHCR, two replicas of every service, an ingress
+# Production-shaped overlay: images from GHCR (not published by CI yet: see README, "What I would add next"), two replicas of every service, an ingress
 # with TLS. Postgres and RabbitMQ would normally be managed services; point the secret
 # at them and delete the two StatefulSets with a patch.
 apiVersion: kustomize.config.k8s.io/v1beta1

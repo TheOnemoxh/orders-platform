@@ -1,8 +1,13 @@
 # Load test results
 
-Measured with [`loadtest/locustfile.py`](../loadtest/locustfile.py): 80% normal orders,
-10% declined cards, 10% undeliverable addresses, 10% of clients retry with the same
-`Idempotency-Key`, plus order-list reads. Every run lasted 45 s on a fresh stack.
+Measured with [`loadtest/locustfile.py`](../loadtest/locustfile.py). Of the orders, 80% are
+normal, 10% have declined cards and 10% undeliverable addresses, and 10% of clients retry
+with the same `Idempotency-Key`; order-list reads come on top (3 reads for every 10 orders).
+Every run lasted 45 s on a fresh stack.
+
+> These runs started with the seeded stock, which ran out after about 20 s, so later orders
+> were cancelled for lack of stock (cheap, early exits). The locustfile now restocks before
+> each run; the numbers below are worth re-measuring with it.
 
 **Hardware:** one 4-vCPU / 16 GB Linux VM running *everything*: the five services,
 Postgres, RabbitMQ, Jaeger, Prometheus, Grafana and Locust itself. Absolute numbers are

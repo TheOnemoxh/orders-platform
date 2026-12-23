@@ -12,8 +12,12 @@ domain purchase is needed.
 | `https://jaeger.<ip>.sslip.io` | Jaeger |
 
 Postgres, RabbitMQ and the services are not published; only ports 80 and 443 are open.
-A small `janitor` container resets fault injection and restocks the catalogue every 15
-minutes, because visitors are invited to break things.
+The dashboard's nginx publishes only the API routes the dashboard uses (no `/docs`,
+`/metrics`, health checks or admin routes), rate-limits writes and live connections per
+visitor, and sends security headers. Every container has a memory limit and rotated logs,
+Jaeger keeps at most 20,000 traces, and the order service deletes orders older than three
+days. A small `janitor` container resets fault injection and restocks the catalogue every
+15 minutes, because visitors are invited to break things.
 
 ## One-time setup
 
@@ -26,5 +30,9 @@ minutes, because visitors are invited to break things.
 
 ## Deploy
 
-Run the **Deploy demo** workflow (Actions tab). It copies the commit to the VM, builds the
-Arm images there, starts everything with `--wait` and checks the API over HTTPS.
+Run the **Deploy demo** workflow (Actions tab). It refuses a commit whose CI run did not
+pass, checks the VM's SSH host key against [`known_hosts`](known_hosts) when that file
+exists, copies the commit to the VM, creates `GRAFANA_ADMIN_PASSWORD` and `ADMIN_API_KEY`
+in `/opt/orders-platform/.env` on the first run (never overwritten, never in git), builds
+the images there, starts everything with `--wait`, checks the API over HTTPS and checks
+that internal routes answer 404.

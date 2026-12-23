@@ -625,3 +625,17 @@ button:disabled {
     display: none;
   }
 }
+
+.cancel-order {
+  margin: 0 0 1rem;
+}
+
+.how summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.how p {
+  margin: 0.6rem 0 0;
+  line-height: 1.5;
+}

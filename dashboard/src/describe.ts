@@ -26,6 +26,11 @@ export function sentence(entry: TimelineEntry): string {
     return entry.name === "order accepted" ? "Order accepted" : `Moved to ${humanState(entry.state)}`;
   }
   if (entry.kind === "timeout") return `Gave up waiting while ${humanState(entry.state)}`;
+  if (entry.kind === "manual") {
+    return entry.name === "cancel"
+      ? "The customer cancelled the order"
+      : "An operator resumed the stuck step";
+  }
   const base = SENTENCES[entry.name] ?? entry.name;
   return entry.kind === "ignored" ? `${base} (too late, ignored)` : base;
 }
@@ -54,7 +59,7 @@ const STATE_WORDS: Record<string, string> = {
 export const humanState = (state: string) => STATE_WORDS[state] ?? state.toLowerCase();
 
 export function service(entry: TimelineEntry): string {
-  if (entry.kind === "state" || entry.kind === "timeout") return "orders";
+  if (entry.kind === "state" || entry.kind === "timeout" || entry.kind === "manual") return "orders";
   const prefix = entry.name.split(".")[0];
   return prefix === "order" ? "orders" : prefix;
 }
