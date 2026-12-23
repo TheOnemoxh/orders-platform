@@ -16,7 +16,7 @@ x-service: &service
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     # 5 services x (pool 10 + overflow 10) per replica: room for scaling order-service to 3.
     command: ["postgres", "-c", "max_connections=300"]
     environment:
