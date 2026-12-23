@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # One image recipe for every Python service: docker build --build-arg SERVICE=order .
-FROM python:3.13-slim AS build
+FROM python:3.15-slim AS build
 RUN --mount=type=cache,target=/root/.cache/pip pip install "uv>=0.11,<0.12"
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
@@ -11,7 +11,7 @@ COPY services services
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --package "${SERVICE}-service"
 
-FROM python:3.13-slim
+FROM python:3.15-slim
 ARG SERVICE
 RUN useradd --system --uid 10001 --no-create-home app
 COPY --from=build /app/.venv /app/.venv
