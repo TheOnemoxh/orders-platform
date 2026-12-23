@@ -19,7 +19,7 @@ jobs:
     env:
       HOST: 157.137.213.33
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Require a green CI run for this commit
         env:
